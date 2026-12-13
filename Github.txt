@@ -1,0 +1,5 @@
+cd C:\Users\alexe\Desktop\deposits-tracker
+
+git add .
+git commit -m "Описание изменений"
+git push

@@ -2,7 +2,10 @@ import {
   encryptData, decryptData, hasVault, readVault, writeVault,
   hasBiometrics, enableBiometrics, disableBiometrics, unlockWithBiometrics
 } from './core/security.js';
-import { calculateAccount, formatMoney, formatDate, daysTo } from './core/calculations.js';
+import {
+  calculateAccount, formatMoney, formatDate, daysTo,
+  getAnnualTaxLimit, CBR_MAX_RATES, ASV_INSURANCE_LIMIT
+} from './core/calculations.js';
 import { makeBackup, validateBackup, mergeData, downloadJSON } from './core/backup.js';
 import { makeICS, downloadICS } from './core/calendar.js';
 
@@ -20,7 +23,7 @@ const blank = () => ({
   settings: {
     currency: 'RUB',
     theme: 'auto',
-    taxLimit: 150000000,
+    taxLimit: 0, // 0 = авторасчёт по формуле 1 000 000 ₽ × max(ставка ЦБ за год)
     calendar: { alarmDays: [14, 7, 1], includeDetails: false },
     security: { autoLock: 5 },
     reminders: { enabled: true, backup: true }
@@ -116,8 +119,16 @@ function bankName(id) {
   return data.banks.find(b => b.id === id)?.name || 'Без банка';
 }
 
+function activeTaxLimit(year = new Date().getFullYear()) {
+  const raw = Number(data?.settings?.taxLimit);
+  // Миграция со старой дефолтной заглушки 1 500 000 ₽ -> авторасчёт
+  const custom = raw === 150000000 ? 0 : raw;
+  return getAnnualTaxLimit(year, custom);
+}
+
 function accountCalc(a) {
-  return calculateAccount(a, data.transactions, data.settings.taxLimit);
+  const year = Number((a.endDate || today()).slice(0, 4)) || new Date().getFullYear();
+  return calculateAccount(a, data.transactions, activeTaxLimit(year));
 }
 
 function activeAccounts() {
@@ -264,6 +275,7 @@ function render() {
 function dashboard() {
   const accounts = activeAccounts();
   const mask = str => (hideBalances ? '••••••' : str);
+  const currentYear = new Date().getFullYear();
 
   const totals = {};
   accounts.forEach(a => {
@@ -277,22 +289,31 @@ function dashboard() {
 
   const primaryAccounts = accounts.filter(a => a.currency === primaryCurrency);
   const profit = primaryAccounts.reduce((s, a) => s + accountCalc(a).netProfit, 0);
-  const grossInterest = primaryAccounts.reduce((s, a) => s + accountCalc(a).interest, 0);
+  // Учитываем в налоговом лимите только облагаемые рублёвые продукты со ставкой > 1%
+  const taxableInterest = primaryAccounts
+    .filter(a => !(a.currency === 'RUB' && Number(a.rate || 0) <= 1))
+    .reduce((s, a) => s + accountCalc(a).interest, 0);
+
   const weightedRate = primaryTotal > 0
     ? primaryAccounts.reduce((s, a) => s + accountCalc(a).currentBalance * Number(a.rate || 0), 0) / primaryTotal
     : 0;
   const monthlyIncome = Math.round((primaryTotal * (weightedRate / 100)) / 12);
 
+  // Распределение по банкам и расчёт остатка до страхового лимита АСВ (1 400 000 ₽)
   const bankMap = new Map();
   for (const a of primaryAccounts) {
     const bId = a.bankId || 'none';
     const bObj = data.banks.find(b => b.id === bId);
+    const calc = accountCalc(a);
     const cur = bankMap.get(bId) || {
+      id: bId,
       name: bObj?.name || 'Без банка',
       color: bObj?.color || '#3390ec',
-      sum: 0
+      sum: 0,
+      finalSum: 0
     };
-    cur.sum += accountCalc(a).currentBalance;
+    cur.sum += calc.currentBalance;
+    cur.finalSum += calc.finalBalance;
     bankMap.set(bId, cur);
   }
   const bankStats = [...bankMap.values()].sort((a, b) => b.sum - a.sum);
@@ -314,8 +335,11 @@ function dashboard() {
     .filter(x => x.sum > 0)
     .sort((a, b) => b.sum - a.sum);
 
-  const taxLimit = Number(data.settings.taxLimit || 0);
-  const taxPct = taxLimit > 0 ? Math.min(100, Math.round((grossInterest / taxLimit) * 100)) : 0;
+  const taxLimit = activeTaxLimit(currentYear);
+  const cbrPeakRate = CBR_MAX_RATES[currentYear] ?? CBR_MAX_RATES[2026];
+  const taxPct = taxLimit > 0 ? Math.min(100, Math.round((taxableInterest / taxLimit) * 100)) : 0;
+  const taxRemaining = Math.max(0, taxLimit - taxableInterest);
+  const estimatedTax = Math.round(Math.max(0, taxableInterest - taxLimit) * 0.13);
 
   const events = eventRecords();
   const last = data.settings.lastBackupAt;
@@ -378,8 +402,8 @@ function dashboard() {
         <div class="card">
           <div class="section-head">
             <div>
-              <h2>Распределение по банкам</h2>
-              <p>Доли в портфеле (${primaryCurrency})</p>
+              <h2>Банки и страховка АСВ</h2>
+              <p>Лимит страхования 1 400 000 ₽ на один банк</p>
             </div>
             <button data-page="banks" class="ghost">Банки</button>
           </div>
@@ -389,15 +413,33 @@ function dashboard() {
               return `<span style="width:${pct.toFixed(2)}%;background:${esc(b.color)}" title="${esc(b.name)}: ${pct.toFixed(1)}%"></span>`;
             }).join('')}
           </div>
-          <div class="legend-list">
+          <div class="legend-list" style="gap:14px">
             ${bankStats.map(b => {
               const pct = primaryTotal > 0 ? Math.round((b.sum / primaryTotal) * 100) : 0;
+              const isNamedBank = b.id !== 'none' && primaryCurrency === 'RUB';
+              const asvPct = Math.min(100, Math.round((b.sum / ASV_INSURANCE_LIMIT) * 100));
+              const asvLeft = ASV_INSURANCE_LIMIT - b.sum;
               return `
-                <div class="legend-row">
-                  <span class="color-dot" style="background:${esc(b.color)}"></span>
-                  <span class="legend-name">${esc(b.name)}</span>
-                  <span class="muted small">${pct}%</span>
-                  <b>${mask(money(b.sum, primaryCurrency))}</b>
+                <div>
+                  <div class="legend-row">
+                    <span class="color-dot" style="background:${esc(b.color)}"></span>
+                    <span class="legend-name">${esc(b.name)}</span>
+                    <span class="muted small">${pct}%</span>
+                    <b>${mask(money(b.sum, primaryCurrency))}</b>
+                  </div>
+                  ${isNamedBank ? `
+                    <div style="margin-top:6px;padding-left:21px">
+                      <div class="row-between small" style="margin-bottom:4px">
+                        <span class="muted">${asvLeft >= 0 ? 'До лимита АСВ 1,4 млн ₽' : 'Превышение лимита АСВ'}</span>
+                        <span class="${asvLeft < 0 ? 'negative' : 'muted'}">
+                          ${asvLeft >= 0 ? `осталось ${mask(money(asvLeft, 'RUB'))}` : `+${mask(money(Math.abs(asvLeft), 'RUB'))}`}
+                        </span>
+                      </div>
+                      <div class="progress" style="height:5px">
+                        <span style="width:${asvPct}%;background:${asvLeft < 0 ? 'var(--red)' : asvPct > 85 ? 'var(--yellow)' : 'var(--green)'}"></span>
+                      </div>
+                    </div>
+                  ` : ''}
                 </div>`;
             }).join('')}
           </div>
@@ -406,8 +448,8 @@ function dashboard() {
         <div class="card">
           <div class="section-head">
             <div>
-              <h2>Структура и налог</h2>
-              <p>Типы инструментов и лимит процентов</p>
+              <h2>Структура и налог (${currentYear})</h2>
+              <p>Лимит: 1 млн ₽ × ${cbrPeakRate}% (пик ЦБ) = ${money(taxLimit, 'RUB')}</p>
             </div>
           </div>
           <div class="type-bars">
@@ -423,14 +465,19 @@ function dashboard() {
                 </div>`;
             }).join('')}
           </div>
-          ${taxLimit > 0 ? `
+          ${primaryCurrency === 'RUB' && taxLimit > 0 ? `
             <div class="tax-box">
               <div class="row-between small">
-                <span class="muted">Необлагаемый лимит процентов</span>
-                <b>${mask(money(grossInterest, primaryCurrency))} / ${money(taxLimit, primaryCurrency)}</b>
+                <span class="muted">Проценты за год / необлагаемый лимит</span>
+                <b>${mask(money(taxableInterest, 'RUB'))} / ${money(taxLimit, 'RUB')}</b>
               </div>
               <div class="progress" style="margin-top:7px">
-                <span style="width:${taxPct}%;background:${taxPct > 90 ? 'var(--red)' : taxPct > 70 ? 'var(--yellow)' : 'var(--green)'}"></span>
+                <span style="width:${taxPct}%;background:${taxableInterest > taxLimit ? 'var(--red)' : taxPct > 75 ? 'var(--yellow)' : 'var(--green)'}"></span>
+              </div>
+              <div class="row-between small" style="margin-top:7px;margin-bottom:0">
+                ${taxableInterest > taxLimit
+                  ? `<span class="negative">Налог 13% с превышения: ~${mask(money(estimatedTax, 'RUB'))}</span><span class="muted">уплата до 01.12.${currentYear + 1}</span>`
+                  : `<span class="muted">До налога ещё: ${mask(money(taxRemaining, 'RUB'))}</span><span class="muted">ставка ≤ 1% не облагается</span>`}
               </div>
             </div>
           ` : ''}
@@ -532,23 +579,40 @@ function mobileAccount(a) {
 }
 
 function banksView() {
+  const mask = str => (hideBalances ? '••••••' : str);
   return `<div class="card">
     <div class="section-head">
-      <div><h2>Банки</h2><p>${data.banks.length} банков в справочнике</p></div>
+      <div><h2>Банки и лимит АСВ</h2><p>${data.banks.length} банков · страховка до 1 400 000 ₽ в каждом</p></div>
       <button class="primary" data-action="add-bank">＋ Добавить банк</button>
     </div>
-    ${data.banks.length ? data.banks.map(b => `
-      <div class="event">
-        <span class="color-dot" style="background:${esc(b.color || '#2563eb')}"></span>
-        <div class="event-main">
-          <strong>${esc(b.name)}</strong>
-          <small>${data.accounts.filter(a => a.bankId === b.id).length} счетов · ${esc(b.comment || 'Без заметки')}</small>
-        </div>
-        ${b.url ? `<a class="link-pill" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer" title="${esc(b.url)}">Сайт ↗</a>` : ''}
-        <button data-edit-bank="${b.id}">Изменить</button>
-        <button class="danger" data-delete-bank="${b.id}">Удалить</button>
-      </div>
-    `).join('') : `<div class="empty"><div class="emoji">▦</div><strong>Пока нет банков</strong><span>Добавьте банк, чтобы привязать к нему вклад.</span></div>`}
+    ${data.banks.length ? data.banks.map(b => {
+      const bankAccs = activeAccounts().filter(a => a.bankId === b.id && a.currency === 'RUB');
+      const bankTotal = bankAccs.reduce((s, a) => s + accountCalc(a).currentBalance, 0);
+      const asvLeft = ASV_INSURANCE_LIMIT - bankTotal;
+      const asvPct = Math.min(100, Math.round((bankTotal / ASV_INSURANCE_LIMIT) * 100));
+      return `
+        <div class="event" style="flex-wrap:wrap">
+          <span class="color-dot" style="background:${esc(b.color || '#2563eb')}"></span>
+          <div class="event-main">
+            <strong>${esc(b.name)}</strong>
+            <small>${data.accounts.filter(a => a.bankId === b.id).length} счетов · ${esc(b.comment || 'Без заметки')}</small>
+            <div style="margin-top:8px;max-width:340px">
+              <div class="row-between small" style="margin-bottom:4px">
+                <span>В банке: <b>${mask(money(bankTotal, 'RUB'))}</b></span>
+                <span class="${asvLeft < 0 ? 'negative' : 'muted'}">
+                  ${asvLeft >= 0 ? `до АСВ: ${mask(money(asvLeft, 'RUB'))}` : `сверх АСВ: +${mask(money(Math.abs(asvLeft), 'RUB'))}`}
+                </span>
+              </div>
+              <div class="progress" style="height:5px">
+                <span style="width:${asvPct}%;background:${asvLeft < 0 ? 'var(--red)' : asvPct > 85 ? 'var(--yellow)' : 'var(--green)'}"></span>
+              </div>
+            </div>
+          </div>
+          ${b.url ? `<a class="link-pill" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer" title="${esc(b.url)}">Сайт ↗</a>` : ''}
+          <button data-edit-bank="${b.id}">Изменить</button>
+          <button class="danger" data-delete-bank="${b.id}">Удалить</button>
+        </div>`;
+    }).join('') : `<div class="empty"><div class="emoji">▦</div><strong>Пока нет банков</strong><span>Добавьте банк, чтобы привязать к нему вклад.</span></div>`}
   </div>`;
 }
 
@@ -564,7 +628,39 @@ function calendarView() {
 
 function settingsView() {
   const s = data.settings;
-  return `<div class="card"><div class="section-head"><div><h2>Внешний вид</h2><p>Тема применяется сразу и сохраняется на устройстве</p></div></div><div class="form-grid"><label>Тема интерфейса<select id="theme-select"><option value="auto" ${s.theme === 'auto' ? 'selected' : ''}>Автоматически</option><option value="light" ${s.theme === 'light' ? 'selected' : ''}>Светлая</option><option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>Тёмная</option></select></label><label>Валюта по умолчанию<select id="currency-select">${['RUB', 'USD', 'EUR', 'GBP', 'CHF', 'CNY'].map(c => `<option ${s.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label><label>Необлагаемый лимит процентов (руб.)<input id="tax-limit" type="number" min="0" step="1" value="${(s.taxLimit || 0) / 100}"></label><label>Автоблокировка (минут)<input id="lock-timeout" type="number" min="1" max="120" value="${s.security?.autoLock || 5}"></label><label class="checkline"><input id="ics-details" type="checkbox" ${s.calendar?.includeDetails ? 'checked' : ''}> Включать детали счёта в календарь</label><label>Напоминать за (дней, через запятую)<input id="alarm-days" value="${(s.calendar?.alarmDays || [14, 7, 1]).join(', ')}"></label></div><div class="modal-actions"><button class="primary" data-action="save-settings">Сохранить настройки</button></div></div><div class="card"><div class="section-head"><div><h2>Резервные копии и данные</h2><p>JSON включает счета, операции, историю и события календаря</p></div></div><div class="toolbar"><button class="primary" data-action="export">Экспорт JSON</button><button data-action="import-replace">Импорт · заменить</button><button data-action="import-merge">Импорт · объединить</button><button data-action="export-csv">Экспорт CSV</button><button onclick="window.print()">Печать / PDF</button></div><p class="footer-note">Последний бэкап: ${s.lastBackupAt ? formatDate(s.lastBackupAt.slice(0, 10)) : 'не создан'} · Записей в журнале: ${(s.backupLog || []).length}</p></div><div class="card"><div class="section-head"><div><h2>Безопасность</h2><p>Хранилище шифруется AES-GCM-256, ключ выводится из пароля через PBKDF2 (310 000 итераций).</p></div></div><div class="toolbar"><button class="primary" data-action="toggle-biometric">${hasBiometrics() ? 'Отключить Face ID' : 'Включить Face ID'}</button><button data-action="change-password">Сменить пароль</button><button data-action="lock">Заблокировать сейчас</button></div><p class="footer-note">Пароль нельзя восстановить. Face ID (${hasBiometrics() ? 'включён' : 'выключен'}) хранит зашифрованный ключ доступа только на этом устройстве.</p></div><div class="card"><div class="section-head"><div><h2>Уведомления</h2><p>Внутренние напоминания отображаются при открытии приложения.</p></div></div><div class="toolbar"><button data-action="notifications">Разрешить системные уведомления</button><button data-action="reset">Сбросить все данные</button></div><p class="footer-note">Push-уведомления при закрытом приложении без сервера не поддерживаются. Версия 1.0.0 · схема данных ${1}.</p></div>`;
+  const currentYear = new Date().getFullYear();
+  const autoLimitRub = getAnnualTaxLimit(currentYear, 0) / 100;
+  const rawStored = Number(s.taxLimit || 0);
+  const customRub = rawStored === 150000000 ? 0 : rawStored / 100;
+  return `<div class="card">
+    <div class="section-head">
+      <div><h2>Внешний вид и расчёты</h2><p>Налоговый лимит: 1 000 000 ₽ × пик ключевой ставки ЦБ за год (в ${currentYear} г. — ${autoLimitRub.toLocaleString('ru-RU')} ₽)</p></div>
+    </div>
+    <div class="form-grid">
+      <label>Тема интерфейса
+        <select id="theme-select">
+          <option value="auto" ${s.theme === 'auto' ? 'selected' : ''}>Автоматически</option>
+          <option value="light" ${s.theme === 'light' ? 'selected' : ''}>Светлая</option>
+          <option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>Тёмная</option>
+        </select>
+      </label>
+      <label>Валюта по умолчанию
+        <select id="currency-select">${['RUB', 'USD', 'EUR', 'GBP', 'CHF', 'CNY'].map(c => `<option ${s.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
+      </label>
+      <label>Свой налоговый лимит, ₽ (0 — авто по ЦБ: ${autoLimitRub.toLocaleString('ru-RU')} ₽)
+        <input id="tax-limit" type="number" min="0" step="1" value="${customRub}">
+      </label>
+      <label>Автоблокировка (минут, 0 — откл.)
+        <input id="lock-timeout" type="number" min="0" max="120" value="${s.security?.autoLock ?? 5}">
+      </label>
+      <label class="checkline"><input id="ics-details" type="checkbox" ${s.calendar?.includeDetails ? 'checked' : ''}> Включать детали счёта в календарь</label>
+      <label>Напоминать за (дней, через запятую)<input id="alarm-days" value="${(s.calendar?.alarmDays || [14, 7, 1]).join(', ')}"></label>
+    </div>
+    <div class="modal-actions"><button class="primary" data-action="save-settings">Сохранить настройки</button></div>
+  </div>
+  <div class="card"><div class="section-head"><div><h2>Резервные копии и данные</h2><p>JSON включает счета, операции, историю и события календаря</p></div></div><div class="toolbar"><button class="primary" data-action="export">Экспорт JSON</button><button data-action="import-replace">Импорт · заменить</button><button data-action="import-merge">Импорт · объединить</button><button data-action="export-csv">Экспорт CSV</button><button onclick="window.print()">Печать / PDF</button></div><p class="footer-note">Последний бэкап: ${s.lastBackupAt ? formatDate(s.lastBackupAt.slice(0, 10)) : 'не создан'} · Записей в журнале: ${(s.backupLog || []).length}</p></div>
+  <div class="card"><div class="section-head"><div><h2>Безопасность</h2><p>Хранилище шифруется AES-GCM-256, ключ выводится из пароля через PBKDF2 (310 000 итераций).</p></div></div><div class="toolbar"><button class="primary" data-action="toggle-biometric">${hasBiometrics() ? 'Отключить Face ID' : 'Включить Face ID'}</button><button data-action="change-password">Сменить пароль</button><button data-action="lock">Заблокировать сейчас</button></div><p class="footer-note">Пароль нельзя восстановить. Face ID (${hasBiometrics() ? 'включён' : 'выключен'}) хранит зашифрованный ключ доступа только на этом устройстве.</p></div>
+  <div class="card"><div class="section-head"><div><h2>Уведомления</h2><p>Внутренние напоминания отображаются при открытии приложения.</p></div></div><div class="toolbar"><button data-action="notifications">Разрешить системные уведомления</button><button data-action="reset">Сбросить все данные</button></div><p class="footer-note">Push-уведомления при закрытом приложении без сервера не поддерживаются. Версия 1.0.0 · схема данных ${1}.</p></div>`;
 }
 
 function openModal(title, body, submitLabel = 'Сохранить') {
@@ -649,6 +745,7 @@ function accountForm(id) {
     if (end && end < start) return toast('Дата окончания не может быть раньше даты открытия');
     const now = new Date().toISOString(),
       before = edit ? accountCalc(a).currentBalance : 0,
+      endYear = Number((end || start || today()).slice(0, 4)) || new Date().getFullYear(),
       obj = {
         ...(edit ? a : {}),
         id: a.id || uid(),
@@ -665,7 +762,7 @@ function accountForm(id) {
         interestPayment: f.get('interestPayment'),
         capitalization: f.has('capitalization'),
         taxEnabled: f.has('taxEnabled'),
-        taxLimit: data.settings.taxLimit,
+        taxLimit: activeTaxLimit(endYear),
         prolongation: f.has('prolongation'),
         tags: f.get('tags').split(',').map(x => x.trim()).filter(Boolean),
         comment: f.get('comment'),
@@ -1087,8 +1184,8 @@ function action(act, id) {
       const theme = $('#theme-select').value;
       data.settings.theme = theme;
       data.settings.currency = $('#currency-select').value;
-      data.settings.taxLimit = Math.round(Number($('#tax-limit').value) * 100);
-      data.settings.security.autoLock = Math.max(1, Number($('#lock-timeout').value) || 5);
+      data.settings.taxLimit = Math.max(0, Math.round(Number($('#tax-limit').value) * 100));
+      data.settings.security.autoLock = Math.max(0, Number($('#lock-timeout').value) || 0);
       data.settings.calendar.includeDetails = $('#ics-details').checked;
       data.settings.calendar.alarmDays = $('#alarm-days').value.split(',').map(Number).filter(x => Number.isInteger(x) && x >= 0);
       applyTheme(theme);
