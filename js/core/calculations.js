@@ -19,11 +19,16 @@ export function getAnnualTaxLimit(year = new Date().getFullYear(), customLimitKo
   return Math.round(100000000 * (rate / 100));
 }
 
+function localToday() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export const daysBetween = (a, b) =>
-  Math.max(0, Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / DAY));
+  Math.max(0, Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / DAY));
 
 const dateAdd = (date, days) =>
-  new Date(new Date(date + 'T00:00:00').getTime() + days * DAY).toISOString().slice(0, 10);
+  new Date(new Date(date + 'T00:00:00Z').getTime() + days * DAY).toISOString().slice(0, 10);
 
 function rateAt(account, date) {
   const hist = [...(account.rateHistory || []), { date: account.startDate, rate: Number(account.rate) || 0 }]
@@ -37,8 +42,11 @@ function periodsPerYear(payment) {
 }
 
 export function calculateAccount(account, transactions = []) {
-  const start = account.startDate || new Date().toISOString().slice(0, 10);
-  const end = account.endDate || dateAdd(start, 365);
+  const now = localToday();
+  const start = account.startDate || now;
+  // Для бессрочного счёта (без endDate) считаем фактически набежавшие проценты по сегодня
+  const isOpenEnded = !account.endDate;
+  const end = isOpenEnded ? (now > start ? now : start) : account.endDate;
   const finish = end < start ? start : end;
 
   let balance = Number(account.initialAmount) || 0;
@@ -94,9 +102,9 @@ export function calculateAccount(account, transactions = []) {
   const gross = Math.round(interest);
   const finalBalance = Math.round(account.capitalization ? balance : balance + gross);
   const days = daysBetween(start, finish);
-  const effective = days
-    ? (Math.pow(Math.max(0.000001, 1 + gross / Math.max(1, Number(account.initialAmount) || 1)), 365 / days) - 1) * 100
-    : 0;
+  const effective = (account.capitalization && account.interestPayment !== 'end' && days)
+  ? (Math.pow(Math.max(0.000001, 1 + gross / Math.max(1, Number(account.initialAmount) || 1)), 365 / days) - 1) * 100
+  : Number(account.rate) || 0;
 
   const currentBalance = Math.round(
     txs.reduce((bal, t) => {
@@ -108,7 +116,6 @@ export function calculateAccount(account, transactions = []) {
     }, Number(account.initialAmount) || 0)
   );
 
-  // Налог на отдельный вклад не начисляется — он считается совокупно только на главном экране
   return {
     interest: gross,
     tax: 0,
@@ -135,6 +142,6 @@ export function formatDate(date) {
 
 export function daysTo(date) {
   return date
-    ? Math.round((new Date(date + 'T00:00:00') - new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00')) / DAY)
+    ? Math.round((new Date(date + 'T00:00:00Z') - new Date(localToday() + 'T00:00:00Z')) / DAY)
     : null;
 }
