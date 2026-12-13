@@ -14,6 +14,83 @@ const $ = (s, r = document) => r.querySelector(s),
   uid = () => crypto.randomUUID(),
   today = () => new Date().toISOString().slice(0, 10);
 
+// Новый SVG-логотип приложения
+const appLogoSVG = `
+  <svg viewBox="0 0 128 128" width="100%" height="100%" fill="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="capGrad" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#38A2FF"/>
+        <stop offset="55%" stop-color="#2563EB"/>
+        <stop offset="100%" stop-color="#173F9C"/>
+      </linearGradient>
+    </defs>
+    <rect width="128" height="128" rx="32" fill="url(#capGrad)"/>
+    <circle cx="98" cy="30" r="28" fill="#FFFFFF" fill-opacity="0.12"/>
+    <path d="M40 34C40 30.6863 42.6863 28 46 28C49.3137 28 52 30.6863 52 34V94C52 97.3137 49.3137 100 46 100C42.6863 100 40 97.3137 40 94V34Z" fill="#FFFFFF"/>
+    <path d="M55 64L80.5 34.5C82.6 32.1 86.3 31.8 88.8 33.9C91.3 36 91.6 39.7 89.5 42.2L69.5 65L90.2 87.6C92.4 90 92.2 93.7 89.8 95.9C87.4 98.1 83.7 97.9 81.5 95.5L55 66.5V64Z" fill="#FFFFFF"/>
+    <circle cx="88" cy="33" r="6" fill="#34C759"/>
+  </svg>
+`;
+
+const TYPE_NAMES = {
+  deposit: 'Вклад',
+  savings: 'Накопительный счёт',
+  current: 'Текущий счёт',
+  card: 'Карта'
+};
+
+// Нормализация ввода суммы: любые пробелы, буквы, символы валют убираются,
+// запятая меняется на точку, остаётся корректное число (например: "1 250 000,50 ₽" -> "1250000.50")
+function normalizeAmountString(raw) {
+  let s = String(raw ?? '')
+    .replace(/\s+/g, '')
+    .replace(/,/g, '.')
+    .replace(/[^\d.]/g, '');
+  const parts = s.split('.');
+  if (parts.length > 2) {
+    s = parts[0] + '.' + parts.slice(1).join('');
+  }
+  if (parts[1] && parts[1].length > 2) {
+    s = parts[0] + '.' + parts[1].slice(0, 2);
+  }
+  return s;
+}
+
+function formatNormalizedDisplay(raw) {
+  const clean = normalizeAmountString(raw);
+  if (!clean) return '';
+  const hasDot = clean.includes('.');
+  const [intPart, decPart] = clean.split('.');
+  const intFormatted = intPart.replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  return hasDot ? `${intFormatted || '0'}.${decPart ?? ''}` : intFormatted;
+}
+
+function parseNormalizedNumber(raw) {
+  const clean = normalizeAmountString(raw);
+  const n = Number(clean);
+  return Number.isFinite(n) ? n : 0;
+}
+
+// Нормализация процента (запятая -> точка, убираем лишние символы)
+function normalizeRateString(raw) {
+  let s = String(raw ?? '')
+    .replace(/\s+/g, '')
+    .replace(/,/g, '.')
+    .replace(/[^\d.]/g, '');
+  const parts = s.split('.');
+  if (parts.length > 2) {
+    s = parts[0] + '.' + parts.slice(1).join('');
+  }
+  if (parts[1] && parts[1].length > 2) {
+    s = parts[0] + '.' + parts[1].slice(0, 2);
+  }
+  return s;
+}
+
+function normalizePin(raw) {
+  return String(raw ?? '').replace(/\D/g, '');
+}
+
 const blank = () => ({
   banks: [],
   accounts: [],
@@ -23,8 +100,8 @@ const blank = () => ({
   settings: {
     currency: 'RUB',
     theme: 'auto',
-    taxLimit: 0, // 0 = авторасчёт по формуле 1 000 000 ₽ × max(ставка ЦБ за год)
-    calendar: { alarmDays: [14, 7, 1], includeDetails: false },
+    taxLimit: 0,
+    calendar: { alarmDays: [14, 7, 1], includeDetails: true },
     security: { autoLock: 5 },
     reminders: { enabled: true, backup: true }
   },
@@ -38,7 +115,7 @@ let data = null,
   modal = null,
   searchTerm = '',
   filterType = 'all',
-  sortBy = 'endDate',
+  sortBy = 'balanceDesc',
   lockTimer = null,
   lastActivity = Date.now(),
   hideBalances = localStorage.getItem('dt_hide_balances') === '1',
@@ -121,18 +198,71 @@ function bankName(id) {
 
 function activeTaxLimit(year = new Date().getFullYear()) {
   const raw = Number(data?.settings?.taxLimit);
-  // Миграция со старой дефолтной заглушки 1 500 000 ₽ -> авторасчёт
   const custom = raw === 150000000 ? 0 : raw;
   return getAnnualTaxLimit(year, custom);
 }
 
 function accountCalc(a) {
-  const year = Number((a.endDate || today()).slice(0, 4)) || new Date().getFullYear();
-  return calculateAccount(a, data.transactions, activeTaxLimit(year));
+  return calculateAccount(a, data.transactions);
 }
 
 function activeAccounts() {
   return data.accounts.filter(a => a.status === 'active');
+}
+
+// Автогенерация названия и тегов исходя из банка, типа и срока
+function generateAccountMeta(type, bankId, endDate, rate) {
+  const typeLabel = TYPE_NAMES[type] || 'Вклад';
+  const bank = data.banks.find(b => b.id === bankId);
+  const name = bank ? `${typeLabel} · ${bank.name}` : typeLabel;
+
+  const tags = [typeLabel.toLowerCase()];
+  if (bank?.name) tags.push(bank.name.toLowerCase());
+  if (endDate) tags.push(endDate.slice(0, 4));
+  if (Number(rate) >= 18) tags.push('высокая ставка');
+
+  return {
+    name,
+    tags: [...new Set(tags)].join(', ')
+  };
+}
+
+// Автоматическое формирование всех событий календаря из активных счетов
+function collectAllCalendarEvents() {
+  const items = [];
+  for (const a of activeAccounts()) {
+    const bName = bankName(a.bankId);
+    const calc = accountCalc(a);
+    if (a.endDate) {
+      items.push({
+        uid: `${a.id}-end_date`,
+        accountId: a.id,
+        accountName: a.name,
+        bankName: bName,
+        type: 'end_date',
+        typeLabel: 'Окончание вклада',
+        title: `Окончание: ${a.name} (${bName})`,
+        date: a.endDate,
+        amountText: money(calc.finalBalance, a.currency),
+        rate: a.rate
+      });
+    }
+    if (a.interestPayment !== 'end' && a.nextInterestDate) {
+      items.push({
+        uid: `${a.id}-interest_payment`,
+        accountId: a.id,
+        accountName: a.name,
+        bankName: bName,
+        type: 'interest_payment',
+        typeLabel: 'Выплата процентов',
+        title: `Выплата процентов: ${a.name} (${bName})`,
+        date: a.nextInterestDate,
+        amountText: money(calc.currentBalance, a.currency),
+        rate: a.rate
+      });
+    }
+  }
+  return items.sort((a, b) => a.date.localeCompare(b.date));
 }
 
 function exportAll() {
@@ -227,7 +357,7 @@ function render() {
     <div class="shell">
       <aside class="sidebar">
         <div class="brand">
-          <div class="brandmark">К</div>
+          <div class="brandmark">${appLogoSVG}</div>
           <div>
             <strong>Капитал</strong>
             <small>личные накопления</small>
@@ -237,7 +367,7 @@ function render() {
         <nav class="nav">${sidebarNavHTML}</nav>
 
         <div class="sidebar-foot">
-          Локальное хранилище · v1.0.0<br>
+          Локальное хранилище · v1.1.0<br>
           Данные остаются на устройстве
         </div>
       </aside>
@@ -252,7 +382,6 @@ function render() {
           <div class="top-actions">
             <button type="button" class="ghost desktop-only" data-action="theme" title="Переключить тему">◐</button>
             <button type="button" class="desktop-only" data-action="export">Экспорт</button>
-            <button type="button" class="primary" data-action="add-account">＋ Добавить</button>
           </div>
         </header>
 
@@ -274,6 +403,11 @@ function render() {
 
 function dashboard() {
   const accounts = activeAccounts();
+  // Сортировка активных счетов по самым большим вкладам (по убыванию текущего остатка)
+  const sortedByBiggest = [...accounts].sort(
+    (a, b) => accountCalc(b).currentBalance - accountCalc(a).currentBalance
+  );
+
   const mask = str => (hideBalances ? '••••••' : str);
   const currentYear = new Date().getFullYear();
 
@@ -289,7 +423,6 @@ function dashboard() {
 
   const primaryAccounts = accounts.filter(a => a.currency === primaryCurrency);
   const profit = primaryAccounts.reduce((s, a) => s + accountCalc(a).netProfit, 0);
-  // Учитываем в налоговом лимите только облагаемые рублёвые продукты со ставкой > 1%
   const taxableInterest = primaryAccounts
     .filter(a => !(a.currency === 'RUB' && Number(a.rate || 0) <= 1))
     .reduce((s, a) => s + accountCalc(a).interest, 0);
@@ -299,7 +432,6 @@ function dashboard() {
     : 0;
   const monthlyIncome = Math.round((primaryTotal * (weightedRate / 100)) / 12);
 
-  // Распределение по банкам и расчёт остатка до страхового лимита АСВ (1 400 000 ₽)
   const bankMap = new Map();
   for (const a of primaryAccounts) {
     const bId = a.bankId || 'none';
@@ -318,16 +450,10 @@ function dashboard() {
   }
   const bankStats = [...bankMap.values()].sort((a, b) => b.sum - a.sum);
 
-  const typeLabels = {
-    deposit: 'Вклады',
-    savings: 'Накопительные счета',
-    current: 'Текущие счета',
-    card: 'Карты'
-  };
-  const typeStats = Object.entries(typeLabels)
+  const typeStats = Object.entries(TYPE_NAMES)
     .map(([key, label]) => ({
       key,
-      label,
+      label: key === 'deposit' ? 'Вклады' : key === 'savings' ? 'Накопительные счета' : key === 'current' ? 'Текущие счета' : 'Карты',
       sum: primaryAccounts
         .filter(a => a.type === key)
         .reduce((s, a) => s + accountCalc(a).currentBalance, 0)
@@ -522,12 +648,12 @@ function dashboard() {
       <div class="card">
         <div class="section-head">
           <div>
-            <h2>Активные счета (${accounts.length})</h2>
-            <p>Нажмите на счёт для операций</p>
+            <h2>Активные счета (${sortedByBiggest.length})</h2>
+            <p>Отсортировано по сумме вклада</p>
           </div>
           <button data-page="accounts" class="ghost">Все</button>
         </div>
-        ${accounts.length ? accounts.slice(0, 5).map(a => {
+        ${sortedByBiggest.length ? sortedByBiggest.slice(0, 6).map(a => {
           const c = accountCalc(a);
           const color = data.banks.find(b => b.id === a.bankId)?.color || 'var(--accent)';
           return `
@@ -554,66 +680,193 @@ function dashboard() {
     </div>`;
 }
 
+// Обновлённый, удобный для телефона и десктопа дизайн страницы «Счета и вклады»
 function accountsView() {
+  const mask = str => (hideBalances ? '••••••' : str);
   let arr = data.accounts
     .filter(a => filterType === 'all' || a.type === filterType)
     .filter(a => {
       const s = searchTerm.toLowerCase();
-      return !s || [a.name, a.comment, bankName(a.bankId)].join(' ').toLowerCase().includes(s);
+      return !s || [a.name, a.comment, bankName(a.bankId), ...(a.tags || [])].join(' ').toLowerCase().includes(s);
     });
-  arr.sort((a, b) => String(a[sortBy] || '9999').localeCompare(String(b[sortBy] || '9999')));
-  return `<div class="card"><div class="section-head"><div><h2>Все счета и вклады</h2><p>${arr.length} записей · суммы хранятся в копейках</p></div><button class="primary" data-action="add-account">＋ Добавить</button></div><div class="toolbar" style="margin-bottom:15px"><input id="search" placeholder="Поиск по названию, банку, комментарию…" value="${esc(searchTerm)}"><select id="type-filter"><option value="all">Все типы</option>${[['deposit', 'Вклад'], ['savings', 'Накопительный счёт'], ['current', 'Текущий счёт'], ['card', 'Карта']].map(([v, n]) => `<option value="${v}" ${filterType === v ? 'selected' : ''}>${n}</option>`).join('')}</select><select id="sort"><option value="endDate" ${sortBy === 'endDate' ? 'selected' : ''}>По окончанию</option><option value="startDate" ${sortBy === 'startDate' ? 'selected' : ''}>По открытию</option><option value="name" ${sortBy === 'name' ? 'selected' : ''}>По названию</option></select></div>${arr.length ? `<div class="table-wrap"><table><thead><tr><th>Название</th><th>Банк</th><th>Сумма</th><th>Ставка</th><th>Окончание</th><th>Прибыль</th><th>Статус</th></tr></thead><tbody>${arr.map(a => accountRow(a)).join('')}</tbody></table></div><div class="mobile-account-list">${arr.map(a => mobileAccount(a)).join('')}</div>` : `<div class="empty"><div class="emoji">▤</div><strong>Пока нет вкладов и счетов</strong><span>Добавьте первый продукт, чтобы начать учёт.</span><p><button class="primary" data-action="add-account">Добавить первый</button></p></div>`}</div>`;
+
+  if (sortBy === 'balanceDesc') {
+    arr.sort((a, b) => accountCalc(b).currentBalance - accountCalc(a).currentBalance);
+  } else if (sortBy === 'rateDesc') {
+    arr.sort((a, b) => Number(b.rate || 0) - Number(a.rate || 0));
+  } else {
+    arr.sort((a, b) => String(a[sortBy] || '9999').localeCompare(String(b[sortBy] || '9999')));
+  }
+
+  return `
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2>Счета и вклады</h2>
+          <p>${arr.length} ${arr.length === 1 ? 'счёт' : arr.length < 5 ? 'счёта' : 'счетов'}</p>
+        </div>
+        <button class="primary" data-action="add-account">＋ Новый счёт</button>
+      </div>
+
+      <div class="toolbar" style="margin-bottom:16px">
+        <input id="search" placeholder="Поиск по названию, банку или тегу…" value="${esc(searchTerm)}">
+        <select id="type-filter">
+          <option value="all">Все типы</option>
+          ${Object.entries(TYPE_NAMES).map(([v, n]) => `<option value="${v}" ${filterType === v ? 'selected' : ''}>${n}</option>`).join('')}
+        </select>
+        <select id="sort">
+          <option value="balanceDesc" ${sortBy === 'balanceDesc' ? 'selected' : ''}>По сумме (крупные)</option>
+          <option value="rateDesc" ${sortBy === 'rateDesc' ? 'selected' : ''}>По ставке (%)</option>
+          <option value="endDate" ${sortBy === 'endDate' ? 'selected' : ''}>По окончанию</option>
+          <option value="name" ${sortBy === 'name' ? 'selected' : ''}>По названию</option>
+        </select>
+      </div>
+
+      ${arr.length ? `
+        <div class="acc-cards-grid">
+          ${arr.map(a => accountCardItem(a, mask)).join('')}
+        </div>
+      ` : `
+        <div class="empty">
+          <div class="emoji">▤</div>
+          <strong>Пока нет вкладов и счетов</strong>
+          <span>Добавьте первый продукт, чтобы начать учёт.</span>
+          <p><button class="primary" data-action="add-account">Добавить первый</button></p>
+        </div>
+      `}
+    </div>
+  `;
 }
 
-function accountRow(a) {
-  const c = accountCalc(a),
-    d = daysTo(a.endDate),
-    status = a.status === 'closed' ? 'Закрыт' : a.status === 'archived' ? 'Архив' : d !== null && d < 0 ? 'Просрочен' : d !== null && d < 14 ? 'Скоро окончание' : 'Активен';
-  return `<tr data-account="${a.id}"><td><div class="namecell">${esc(a.name)}</div><div class="subcell">${esc(a.type === 'deposit' ? 'Вклад' : a.type === 'savings' ? 'Накопительный счёт' : a.type === 'current' ? 'Текущий счёт' : 'Карта')}</div></td><td>${esc(bankName(a.bankId))}</td><td><b>${money(c.currentBalance, a.currency)}</b></td><td>${Number(a.rate || 0).toFixed(2)}%</td><td>${formatDate(a.endDate)}${d !== null && d >= 0 ? `<div class="subcell">${d} дн.</div>` : ''}</td><td class="positive">${money(c.netProfit, a.currency)}</td><td><span class="pill ${status === 'Активен' ? 'green' : status === 'Скоро окончание' ? 'yellow' : status === 'Просрочен' ? 'red' : ''}">${status}</span></td></tr>`;
+function accountCardItem(a, mask) {
+  const c = accountCalc(a);
+  const d = daysTo(a.endDate);
+  const bankObj = data.banks.find(b => b.id === a.bankId);
+  const bankColor = bankObj?.color || '#3390ec';
+  const status = a.status === 'closed'
+    ? 'Закрыт'
+    : a.status === 'archived'
+      ? 'Архив'
+      : d !== null && d < 0
+        ? 'Завершён'
+        : d !== null && d < 14
+          ? `Осталось ${d} дн.`
+          : 'Активен';
+  const statusClass = status === 'Активен'
+    ? 'green'
+    : status.startsWith('Осталось')
+      ? 'yellow'
+      : status === 'Завершён'
+        ? 'red'
+        : '';
+
+  return `
+    <article class="acc-card" data-account="${a.id}" style="--bank-accent:${esc(bankColor)}">
+      <div class="acc-card-stripe"></div>
+      <div class="acc-card-head">
+        <div class="acc-card-bank">
+          <span class="color-dot" style="background:${esc(bankColor)}"></span>
+          <span>${esc(bankName(a.bankId))}</span>
+        </div>
+        <span class="pill ${statusClass}">${status}</span>
+      </div>
+
+      <div class="acc-card-title">${esc(a.name)}</div>
+
+      <div class="acc-card-money">
+        <div class="acc-card-sum">${mask(money(c.currentBalance, a.currency))}</div>
+        <div class="acc-card-rate">${Number(a.rate || 0).toFixed(2)}%</div>
+      </div>
+
+      <div class="acc-card-meta">
+        <span>Доход: <b class="positive">+${mask(money(c.netProfit, a.currency))}</b></span>
+        <span>${a.endDate ? `До ${formatDate(a.endDate)}` : 'Бессрочно'}</span>
+      </div>
+
+      ${(a.tags && a.tags.length) ? `
+        <div class="acc-card-tags">
+          ${a.tags.slice(0, 4).map(t => `<span class="tag">#${esc(t)}</span>`).join('')}
+        </div>
+      ` : ''}
+    </article>
+  `;
 }
 
-function mobileAccount(a) {
-  const c = accountCalc(a),
-    d = daysTo(a.endDate);
-  return `<div class="mobile-account" data-account="${a.id}"><div class="row"><b>${esc(a.name)}</b><b>${money(c.currentBalance, a.currency)}</b></div><div class="muted small">${esc(bankName(a.bankId))} · ${Number(a.rate || 0).toFixed(2)}% годовых</div><div class="row" style="margin-top:10px"><span class="small muted">Окончание: ${formatDate(a.endDate)}</span><span class="positive small">+${money(c.netProfit, a.currency)}</span></div>${d !== null && d >= 0 && d < 14 ? '<span class="pill yellow">Скоро окончание</span>' : ''}</div>`;
-}
-
+// Обновлённый, удобный для телефона дизайн страницы «Банки»
 function banksView() {
   const mask = str => (hideBalances ? '••••••' : str);
-  return `<div class="card">
-    <div class="section-head">
-      <div><h2>Банки и лимит АСВ</h2><p>${data.banks.length} банков · страховка до 1 400 000 ₽ в каждом</p></div>
-      <button class="primary" data-action="add-bank">＋ Добавить банк</button>
+  const banksSorted = [...data.banks].sort((a, b) => {
+    const sumA = activeAccounts().filter(x => x.bankId === a.id && x.currency === 'RUB').reduce((s, x) => s + accountCalc(x).currentBalance, 0);
+    const sumB = activeAccounts().filter(x => x.bankId === b.id && x.currency === 'RUB').reduce((s, x) => s + accountCalc(x).currentBalance, 0);
+    return sumB - sumA;
+  });
+
+  return `
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2>Банки и лимит АСВ</h2>
+          <p>${data.banks.length} банков · страховка до 1 400 000 ₽ в каждом</p>
+        </div>
+        <button class="primary" data-action="add-bank">＋ Добавить</button>
+      </div>
+
+      ${banksSorted.length ? `
+        <div class="bank-cards-grid">
+          ${banksSorted.map(b => {
+            const allBankAccs = data.accounts.filter(a => a.bankId === b.id);
+            const bankAccs = activeAccounts().filter(a => a.bankId === b.id && a.currency === 'RUB');
+            const bankTotal = bankAccs.reduce((s, a) => s + accountCalc(a).currentBalance, 0);
+            const asvLeft = ASV_INSURANCE_LIMIT - bankTotal;
+            const asvPct = Math.min(100, Math.round((bankTotal / ASV_INSURANCE_LIMIT) * 100));
+            const color = b.color || '#2563eb';
+            const initial = (b.name || 'Б').trim().slice(0, 1).toUpperCase();
+
+            return `
+              <article class="bank-card" style="--bank-accent:${esc(color)}">
+                <div class="bank-card-top">
+                  <div class="bank-avatar" style="background:${esc(color)}">${esc(initial)}</div>
+                  <div class="bank-card-info">
+                    <strong>${esc(b.name)}</strong>
+                    <small>${allBankAccs.length} ${allBankAccs.length === 1 ? 'счёт' : allBankAccs.length < 5 ? 'счёта' : 'счетов'}${b.comment ? ` · ${esc(b.comment)}` : ''}</small>
+                  </div>
+                  ${b.url ? `<a class="link-pill" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer" title="${esc(b.url)}">Сайт ↗</a>` : ''}
+                </div>
+
+                <div class="bank-card-asv">
+                  <div class="row-between">
+                    <span class="muted small">Размещено в ₽</span>
+                    <b style="font-size:16px">${mask(money(bankTotal, 'RUB'))}</b>
+                  </div>
+                  <div class="progress" style="height:7px;margin:8px 0">
+                    <span style="width:${asvPct}%;background:${asvLeft < 0 ? 'var(--red)' : asvPct > 85 ? 'var(--yellow)' : 'var(--green)'}"></span>
+                  </div>
+                  <div class="row-between small" style="margin-bottom:0">
+                    <span class="muted">Лимит АСВ 1,4 млн ₽</span>
+                    <span class="${asvLeft < 0 ? 'negative' : 'positive'}">
+                      ${asvLeft >= 0 ? `Свободно: ${mask(money(asvLeft, 'RUB'))}` : `Превышение: +${mask(money(Math.abs(asvLeft), 'RUB'))}`}
+                    </span>
+                  </div>
+                </div>
+
+                <div class="bank-card-actions">
+                  <button type="button" data-edit-bank="${b.id}">Изменить</button>
+                  <button type="button" class="danger" data-delete-bank="${b.id}">Удалить</button>
+                </div>
+              </article>
+            `;
+          }).join('')}
+        </div>
+      ` : `
+        <div class="empty">
+          <div class="emoji">▦</div>
+          <strong>Пока нет банков</strong>
+          <span>Добавьте банк, чтобы привязать к нему вклад и отслеживать лимит АСВ.</span>
+          <p><button class="primary" data-action="add-bank">Добавить банк</button></p>
+        </div>
+      `}
     </div>
-    ${data.banks.length ? data.banks.map(b => {
-      const bankAccs = activeAccounts().filter(a => a.bankId === b.id && a.currency === 'RUB');
-      const bankTotal = bankAccs.reduce((s, a) => s + accountCalc(a).currentBalance, 0);
-      const asvLeft = ASV_INSURANCE_LIMIT - bankTotal;
-      const asvPct = Math.min(100, Math.round((bankTotal / ASV_INSURANCE_LIMIT) * 100));
-      return `
-        <div class="event" style="flex-wrap:wrap">
-          <span class="color-dot" style="background:${esc(b.color || '#2563eb')}"></span>
-          <div class="event-main">
-            <strong>${esc(b.name)}</strong>
-            <small>${data.accounts.filter(a => a.bankId === b.id).length} счетов · ${esc(b.comment || 'Без заметки')}</small>
-            <div style="margin-top:8px;max-width:340px">
-              <div class="row-between small" style="margin-bottom:4px">
-                <span>В банке: <b>${mask(money(bankTotal, 'RUB'))}</b></span>
-                <span class="${asvLeft < 0 ? 'negative' : 'muted'}">
-                  ${asvLeft >= 0 ? `до АСВ: ${mask(money(asvLeft, 'RUB'))}` : `сверх АСВ: +${mask(money(Math.abs(asvLeft), 'RUB'))}`}
-                </span>
-              </div>
-              <div class="progress" style="height:5px">
-                <span style="width:${asvPct}%;background:${asvLeft < 0 ? 'var(--red)' : asvPct > 85 ? 'var(--yellow)' : 'var(--green)'}"></span>
-              </div>
-            </div>
-          </div>
-          ${b.url ? `<a class="link-pill" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer" title="${esc(b.url)}">Сайт ↗</a>` : ''}
-          <button data-edit-bank="${b.id}">Изменить</button>
-          <button class="danger" data-delete-bank="${b.id}">Удалить</button>
-        </div>`;
-    }).join('') : `<div class="empty"><div class="emoji">▦</div><strong>Пока нет банков</strong><span>Добавьте банк, чтобы привязать к нему вклад.</span></div>`}
-  </div>`;
+  `;
 }
 
 function historyView() {
@@ -621,9 +874,59 @@ function historyView() {
   return `<div class="card"><div class="section-head"><div><h2>История изменений</h2><p>${rows.length} событий</p></div><button data-action="export-csv">Экспорт CSV</button></div>${rows.length ? `<div class="timeline">${rows.slice(0, 250).map(h => `<div class="timeline-item"><span class="event-dot"></span><div class="event-main"><strong>${esc(({ create: 'Создание', deposit: 'Пополнение', withdraw: 'Снятие', rate: 'Изменение ставки', adjustment: 'Корректировка суммы', close: 'Закрытие', interest: 'Начисление процентов', edit: 'Изменение данных' }[h.type] || h.type))} · ${esc(data.accounts.find(a => a.id === h.accountId)?.name || 'Счёт удалён')}</strong><small>${formatDate(h.date)} · ${esc(h.comment || '')}</small></div><span class="event-date">${h.amountAfter !== undefined ? money(h.amountAfter) : ''}</span></div>`).join('')}</div>` : `<div class="empty"><div class="emoji">◷</div><strong>История пока пуста</strong><span>Здесь появятся операции и изменения счетов.</span></div>`}</div>`;
 }
 
+// Умный календарь: сам подтягивает все даты из активных вкладов и экспортирует одной кнопкой
 function calendarView() {
-  const events = data.calendarEvents;
-  return `<div class="card"><div class="section-head"><div><h2>События календаря</h2><p>Экспорт .ics с последующим импортом в системный календарь</p></div><button class="primary" data-action="export-ics-all">Экспортировать все</button></div>${events.length ? events.map(e => `<div class="event"><span class="event-dot"></span><div class="event-main"><strong>${esc(e.title)}</strong><small>${formatDate(e.date)} · ${e.status === 'active' ? 'В календаре' : e.status === 'outdated' ? 'Устарело' : 'Удалено'}</small></div><button data-calendar-update="${e.id}">Обновить</button><button class="danger" data-calendar-delete="${e.id}">Удалить</button></div>`).join('') : `<div class="empty"><div class="emoji">▦</div><strong>События ещё не экспортированы</strong><span>Добавьте напоминание в карточке вклада.</span></div>`}<p class="footer-note">Важно: браузер не может напрямую менять системный календарь. Для обновления или отмены импортируйте новый .ics-файл. Старую запись при необходимости удалите вручную.</p></div>`;
+  const autoEvents = collectAllCalendarEvents();
+  const mask = str => (hideBalances ? '••••••' : str);
+
+  return `
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2>Календарь выплат и сроков</h2>
+          <p>Все даты подтягиваются автоматически из активных вкладов</p>
+        </div>
+        ${autoEvents.length ? `
+          <button class="primary" data-action="export-ics-all">Экспортировать все (.ics)</button>
+        ` : ''}
+      </div>
+
+      ${autoEvents.length ? `
+        <div class="event-list">
+          ${autoEvents.map(ev => {
+            const d = daysTo(ev.date);
+            const isPast = d !== null && d < 0;
+            const badgeClass = isPast ? '' : d === 0 ? 'red' : d <= 7 ? 'yellow' : 'green';
+            const badgeText = isPast
+              ? 'Прошло'
+              : d === 0
+                ? 'Сегодня'
+                : d === 1
+                  ? 'Завтра'
+                  : `Через ${d} дн.`;
+            return `
+              <div class="event" style="flex-wrap:wrap">
+                <span class="event-dot" style="background:${ev.type === 'end_date' ? 'var(--accent)' : 'var(--green)'}"></span>
+                <div class="event-main" data-account="${ev.accountId}" style="cursor:pointer">
+                  <strong>${esc(ev.title)}</strong>
+                  <small>${formatDate(ev.date)} · ${ev.typeLabel} · ${mask(ev.amountText)}</small>
+                </div>
+                <span class="pill ${badgeClass}">${badgeText}</span>
+                <button type="button" class="ghost" data-calendar-add="${ev.accountId}" data-caltype="${ev.type}" title="Скачать событие для календаря">В календарь</button>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : `
+        <div class="empty">
+          <div class="emoji">◷</div>
+          <strong>Нет запланированных дат</strong>
+          <span>Укажите дату окончания или дату выплаты процентов в любом активном вкладе — они появятся здесь автоматически.</span>
+        </div>
+      `}
+      <p class="footer-note">Нажмите «Экспортировать все (.ics)», чтобы добавить все даты окончания вкладов и выплат процентов в Apple Календарь, Google Календарь или Outlook одним файлом (с напоминаниями за 14, 7 и 1 день).</p>
+    </div>
+  `;
 }
 
 function settingsView() {
@@ -659,8 +962,8 @@ function settingsView() {
     <div class="modal-actions"><button class="primary" data-action="save-settings">Сохранить настройки</button></div>
   </div>
   <div class="card"><div class="section-head"><div><h2>Резервные копии и данные</h2><p>JSON включает счета, операции, историю и события календаря</p></div></div><div class="toolbar"><button class="primary" data-action="export">Экспорт JSON</button><button data-action="import-replace">Импорт · заменить</button><button data-action="import-merge">Импорт · объединить</button><button data-action="export-csv">Экспорт CSV</button><button onclick="window.print()">Печать / PDF</button></div><p class="footer-note">Последний бэкап: ${s.lastBackupAt ? formatDate(s.lastBackupAt.slice(0, 10)) : 'не создан'} · Записей в журнале: ${(s.backupLog || []).length}</p></div>
-  <div class="card"><div class="section-head"><div><h2>Безопасность</h2><p>Хранилище шифруется AES-GCM-256, ключ выводится из пароля через PBKDF2 (310 000 итераций).</p></div></div><div class="toolbar"><button class="primary" data-action="toggle-biometric">${hasBiometrics() ? 'Отключить Face ID' : 'Включить Face ID'}</button><button data-action="change-password">Сменить пароль</button><button data-action="lock">Заблокировать сейчас</button></div><p class="footer-note">Пароль нельзя восстановить. Face ID (${hasBiometrics() ? 'включён' : 'выключен'}) хранит зашифрованный ключ доступа только на этом устройстве.</p></div>
-  <div class="card"><div class="section-head"><div><h2>Уведомления</h2><p>Внутренние напоминания отображаются при открытии приложения.</p></div></div><div class="toolbar"><button data-action="notifications">Разрешить системные уведомления</button><button data-action="reset">Сбросить все данные</button></div><p class="footer-note">Push-уведомления при закрытом приложении без сервера не поддерживаются. Версия 1.0.0 · схема данных ${1}.</p></div>`;
+  <div class="card"><div class="section-head"><div><h2>Безопасность и PIN-код</h2><p>Хранилище шифруется AES-GCM-256, ключ выводится из PIN-кода через PBKDF2 (310 000 итераций).</p></div></div><div class="toolbar"><button class="primary" data-action="toggle-biometric">${hasBiometrics() ? 'Отключить Face ID' : 'Включить Face ID'}</button><button data-action="change-password">Сменить PIN-код</button><button data-action="lock">Заблокировать сейчас</button></div><p class="footer-note">PIN-код нельзя восстановить. Face ID (${hasBiometrics() ? 'включён' : 'выключен'}) хранит зашифрованный ключ доступа только на этом устройстве.</p></div>
+  <div class="card"><div class="section-head"><div><h2>Уведомления</h2><p>Внутренние напоминания отображаются при открытии приложения.</p></div></div><div class="toolbar"><button data-action="notifications">Разрешить системные уведомления</button><button data-action="reset">Сбросить все данные</button></div><p class="footer-note">Версия 1.1.0 · схема данных ${1}.</p></div>`;
 }
 
 function openModal(title, body, submitLabel = 'Сохранить') {
@@ -709,40 +1012,144 @@ function bankForm(id) {
 function accountForm(id) {
   const a = data.accounts.find(x => x.id === id) || {};
   const edit = !!id;
+  const defaultType = a.type || 'deposit';
+  const defaultBankId = a.bankId || (data.banks[0]?.id || '');
+  const defaultRate = a.rate ?? 16;
+  const initialMeta = generateAccountMeta(defaultType, defaultBankId, a.endDate || '', defaultRate);
+  const initialAmountFormatted = edit ? formatNormalizedDisplay(String(a.initialAmount / 100)) : '';
+
+  const ratePresets = [12, 14, 15, 16, 17, 18, 19, 20, 21];
+
   const body = `<div class="form-grid">
-    <label>Тип<select name="type">${[['deposit', 'Вклад'], ['savings', 'Накопительный счёт'], ['current', 'Текущий счёт'], ['card', 'Карта']].map(([v, n]) => `<option value="${v}" ${(a.type || 'deposit') === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-    <label>Банк<select name="bankId"><option value="">Без банка</option>${data.banks.map(b => `<option value="${b.id}" ${a.bankId === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>
-    <label class="wide">Название<input name="name" required value="${esc(a.name || '')}"></label>
-    <label class="wide">Ссылка на вклад или кабинет<input name="url" type="text" inputmode="url" placeholder="https://bank.ru/deposits/..." value="${esc(a.url || '')}"></label>
-    <label>Начальная сумма<input name="initialAmount" type="number" min="0.01" step="0.01" required value="${edit ? a.initialAmount / 100 : ''}" placeholder="100000"></label>
-    <label>Валюта<select name="currency">${['RUB', 'USD', 'EUR', 'GBP', 'CHF', 'CNY'].map(c => `<option ${(a.currency || data.settings.currency) === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
-    <label>Ставка, % годовых<input name="rate" type="number" min="0" max="100" step="0.0001" required value="${a.rate ?? '10'}"></label>
+    <label>Тип
+      <select name="type">
+        ${Object.entries(TYPE_NAMES).map(([v, n]) => `<option value="${v}" ${defaultType === v ? 'selected' : ''}>${n}</option>`).join('')}
+      </select>
+    </label>
+    <label>Банк
+      <select name="bankId">
+        <option value="">Без банка</option>
+        ${data.banks.map(b => `<option value="${b.id}" ${defaultBankId === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}
+      </select>
+    </label>
+
+    <label>Начальная сумма
+      <input name="initialAmount" id="amount-input" type="text" inputmode="decimal" required value="${esc(initialAmountFormatted)}" placeholder="100 000">
+    </label>
+    <label>Валюта
+      <select name="currency">
+        ${['RUB', 'USD', 'EUR', 'GBP', 'CHF', 'CNY'].map(c => `<option ${(a.currency || data.settings.currency) === c ? 'selected' : ''}>${c}</option>`).join('')}
+      </select>
+    </label>
+
+    <div class="wide">
+      <label>Ставка, % годовых
+        <input name="rate" id="rate-input" type="text" inputmode="decimal" required value="${esc(String(defaultRate))}" placeholder="16">
+      </label>
+      <div class="rate-chips" id="rate-chips">
+        ${ratePresets.map(r => `<button type="button" class="rate-chip ${Number(defaultRate) === r ? 'active' : ''}" data-rate-val="${r}">${r}%</button>`).join('')}
+      </div>
+    </div>
+
+    <label class="wide">Название (заполняется автоматически)
+      <input name="name" id="acc-name-input" required value="${esc(edit ? a.name : initialMeta.name)}">
+    </label>
+
     <label>Дата открытия<input name="startDate" type="date" required value="${a.startDate || today()}"></label>
-    <label>Дата окончания<input name="endDate" type="date" value="${a.endDate || ''}"></label>
-    <label>Выплата процентов<select name="interestPayment"><option value="end" ${(a.interestPayment || 'end') === 'end' ? 'selected' : ''}>В конце срока</option><option value="monthly" ${a.interestPayment === 'monthly' ? 'selected' : ''}>Ежемесячно</option><option value="quarterly" ${a.interestPayment === 'quarterly' ? 'selected' : ''}>Ежеквартально</option><option value="daily" ${a.interestPayment === 'daily' ? 'selected' : ''}>Ежедневно (капитализация)</option></select></label>
+    <label>Дата окончания<input name="endDate" id="end-date-input" type="date" value="${a.endDate || ''}"></label>
+
+    <label>Выплата процентов
+      <select name="interestPayment">
+        <option value="end" ${(a.interestPayment || 'end') === 'end' ? 'selected' : ''}>В конце срока</option>
+        <option value="monthly" ${a.interestPayment === 'monthly' ? 'selected' : ''}>Ежемесячно</option>
+        <option value="quarterly" ${a.interestPayment === 'quarterly' ? 'selected' : ''}>Ежеквартально</option>
+        <option value="daily" ${a.interestPayment === 'daily' ? 'selected' : ''}>Ежедневно (капитализация)</option>
+      </select>
+    </label>
     <label>Следующая выплата<input name="nextInterestDate" type="date" value="${a.nextInterestDate || ''}"></label>
+
     <label class="checkline"><input type="checkbox" name="capitalization" ${a.capitalization ? 'checked' : ''}> Капитализация процентов</label>
-    <label class="checkline"><input type="checkbox" name="taxEnabled" ${a.taxEnabled ? 'checked' : ''}> Учитывать налог на проценты</label>
     <label class="checkline"><input type="checkbox" name="prolongation" ${a.prolongation ? 'checked' : ''}> Автопродление</label>
-    <label>Теги (через запятую)<input name="tags" value="${esc((a.tags || []).join(', '))}"></label>
+
+    <label class="wide">Теги (автоматически, через запятую)
+      <input name="tags" id="acc-tags-input" value="${esc(edit ? (a.tags || []).join(', ') : initialMeta.tags)}">
+    </label>
+    <label class="wide">Ссылка на вклад или кабинет<input name="url" type="text" inputmode="url" placeholder="https://bank.ru/deposits/..." value="${esc(a.url || '')}"></label>
     <label class="wide">Комментарий<textarea name="comment">${esc(a.comment || '')}</textarea></label>
   </div>
-  <p class="footer-note">Суммы вводятся в основных единицах валюты и сохраняются в целых копейках. При изменении остатка используйте действие «Корректировка» с обязательным комментарием.</p>`;
+  <p class="footer-note">Сумма автоматически очищается от пробелов и символов, запятая заменяется на точку. Налог на проценты (13% свыше лимита ЦБ) учитывается автоматически.</p>`;
+
   openModal(edit ? 'Редактировать счёт' : 'Добавить счёт или вклад', body);
-  $('#modal-form').onsubmit = e => {
+
+  const formEl = $('#modal-form');
+  const amountInput = $('#amount-input');
+  const rateInput = $('#rate-input');
+  const nameInput = $('#acc-name-input');
+  const tagsInput = $('#acc-tags-input');
+  const typeSelect = formEl.elements.type;
+  const bankSelect = formEl.elements.bankId;
+  const endDateInput = $('#end-date-input');
+
+  let nameTouched = edit;
+  let tagsTouched = edit;
+
+  nameInput.addEventListener('input', () => { nameTouched = true; });
+  tagsInput.addEventListener('input', () => { tagsTouched = true; });
+
+  const syncAutoMeta = () => {
+    const meta = generateAccountMeta(typeSelect.value, bankSelect.value, endDateInput.value, normalizeRateString(rateInput.value));
+    if (!nameTouched) nameInput.value = meta.name;
+    if (!tagsTouched) tagsInput.value = meta.tags;
+  };
+
+  typeSelect.addEventListener('change', syncAutoMeta);
+  bankSelect.addEventListener('change', syncAutoMeta);
+  endDateInput.addEventListener('change', syncAutoMeta);
+
+  // Живая нормализация суммы при вводе/вставке
+  amountInput.addEventListener('input', () => {
+    const formatted = formatNormalizedDisplay(amountInput.value);
+    amountInput.value = formatted;
+  });
+
+  // Живая нормализация ставки и подсветка чипов
+  const syncRateChips = () => {
+    const val = Number(normalizeRateString(rateInput.value));
+    $$('.rate-chip', formEl).forEach(chip => {
+      chip.classList.toggle('active', Number(chip.dataset.rateVal) === val);
+    });
+  };
+
+  rateInput.addEventListener('input', () => {
+    rateInput.value = normalizeRateString(rateInput.value);
+    syncRateChips();
+    syncAutoMeta();
+  });
+
+  $$('.rate-chip', formEl).forEach(chip => {
+    chip.onclick = () => {
+      rateInput.value = chip.dataset.rateVal;
+      syncRateChips();
+      syncAutoMeta();
+    };
+  });
+
+  formEl.onsubmit = e => {
     e.preventDefault();
     const f = new FormData(e.target),
       start = f.get('startDate'),
       end = f.get('endDate'),
-      rate = Number(f.get('rate')),
-      amount = Number(f.get('initialAmount')),
+      rate = Number(normalizeRateString(f.get('rate'))),
+      amount = parseNormalizedNumber(f.get('initialAmount')),
       rawUrl = f.get('url').trim(),
       url = safeUrl(rawUrl);
+
     if (!f.get('currency')) return toast('Выберите валюту');
     if (rawUrl && !url) return toast('Введите корректную ссылку');
     if (!(amount > 0)) return toast('Сумма должна быть больше нуля');
-    if (rate < 0 || rate > 100) return toast('Ставка должна быть от 0 до 100%');
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) return toast('Ставка должна быть от 0 до 100%');
     if (end && end < start) return toast('Дата окончания не может быть раньше даты открытия');
+
     const now = new Date().toISOString(),
       before = edit ? accountCalc(a).currentBalance : 0,
       endYear = Number((end || start || today()).slice(0, 4)) || new Date().getFullYear(),
@@ -761,8 +1168,6 @@ function accountForm(id) {
         nextInterestDate: f.get('nextInterestDate') || null,
         interestPayment: f.get('interestPayment'),
         capitalization: f.has('capitalization'),
-        taxEnabled: f.has('taxEnabled'),
-        taxLimit: activeTaxLimit(endYear),
         prolongation: f.has('prolongation'),
         tags: f.get('tags').split(',').map(x => x.trim()).filter(Boolean),
         comment: f.get('comment'),
@@ -802,13 +1207,21 @@ function transactionForm(id, type) {
     isAdj = type === 'adjustment';
   openModal(
     labels[type],
-    `<div class="form-grid"><label>Дата<input name="date" type="date" value="${today()}" required></label><label>${isRate ? 'Новая ставка, %' : 'Сумма'}<input name="amount" type="number" min="${isRate ? '0' : '0.01'}" step="${isRate ? '0.0001' : '0.01'}" required></label><label class="wide">Комментарий${isAdj ? ' (обязательно)' : ''}<textarea name="comment" ${isAdj ? 'required' : ''}></textarea></label></div>`
+    `<div class="form-grid"><label>Дата<input name="date" type="date" value="${today()}" required></label><label>${isRate ? 'Новая ставка, %' : 'Сумма'}<input id="tx-amount-input" name="amount" type="text" inputmode="decimal" placeholder="${isRate ? '16.5' : '50 000'}" required></label><label class="wide">Комментарий${isAdj ? ' (обязательно)' : ''}<textarea name="comment" ${isAdj ? 'required' : ''}></textarea></label></div>`
   );
+
+  const txAmountInput = $('#tx-amount-input');
+  txAmountInput.addEventListener('input', () => {
+    txAmountInput.value = isRate
+      ? normalizeRateString(txAmountInput.value)
+      : formatNormalizedDisplay(txAmountInput.value);
+  });
+
   $('#modal-form').onsubmit = e => {
     e.preventDefault();
     const f = new FormData(e.target),
       date = f.get('date'),
-      v = Number(f.get('amount')),
+      v = isRate ? Number(normalizeRateString(f.get('amount'))) : parseNormalizedNumber(f.get('amount')),
       comment = f.get('comment').trim();
     if (date < a.startDate) return toast('Дата операции не может быть раньше даты открытия');
     if (!Number.isFinite(v) || v < 0 || (type !== 'rate' && v <= 0)) return toast('Введите корректную сумму или ставку');
@@ -849,7 +1262,7 @@ function detailView(id) {
     linkLabel = a.url ? 'Открыть вклад ↗' : (bankObj?.url ? `Сайт банка (${esc(bankObj.name)}) ↗` : '');
   openModal(
     esc(a.name),
-    `<div class="detail-grid"><div class="detail-box"><small>Текущий остаток</small><strong>${money(c.currentBalance, a.currency)}</strong></div><div class="detail-box"><small>Начисленные проценты</small><strong class="positive">${money(c.interest, a.currency)}</strong></div><div class="detail-box"><small>Чистая прибыль</small><strong class="positive">${money(c.netProfit, a.currency)}</strong></div><div class="detail-box"><small>Сумма к окончанию</small><strong>${money(c.finalBalance, a.currency)}</strong></div><div class="detail-box"><small>Налог</small><strong>${money(c.tax, a.currency)}</strong></div><div class="detail-box"><small>Эффективная ставка</small><strong>${c.effectiveRate.toFixed(2)}%</strong></div></div><p><b>${esc(bankName(a.bankId))}</b> · ${esc(a.type)} · ${Number(a.rate).toFixed(2)}% годовых</p><p class="muted small">${formatDate(a.startDate)} — ${formatDate(a.endDate)} · ${a.capitalization ? 'Капитализация' : 'Без капитализации'}</p>${linkUrl ? `<p><a class="link-pill" href="${esc(linkUrl)}" target="_blank" rel="noopener noreferrer">${linkLabel}</a></p>` : ''}<div class="account-actions"><button data-tx="${id}" data-txtype="deposit">Пополнить</button><button data-tx="${id}" data-txtype="withdraw">Снять</button><button data-tx="${id}" data-txtype="adjustment">Корректировка</button><button data-tx="${id}" data-txtype="rate">Изменить ставку</button><button data-calendar-add="${id}" data-caltype="end_date">В календарь · окончание</button>${a.nextInterestDate ? `<button data-calendar-add="${id}" data-caltype="interest_payment">В календарь · проценты</button>` : ''}</div><hr style="border:0;border-top:1px solid var(--border);margin:18px 0"><h3>Транзакции</h3>${tx.length ? tx.map(t => `<div class="event"><div class="event-main"><strong>${esc(t.type)} · ${formatDate(t.date)}</strong><small>${esc(t.comment || '')}</small></div><b>${money(t.amount, a.currency)}</b></div>`).join('') : '<p class="muted">Операций пока нет</p>'}<h3>История изменений</h3>${hist.slice(0, 10).map(h => `<div class="event"><div class="event-main"><strong>${esc(h.type)} · ${formatDate(h.date)}</strong><small>${esc(h.comment || '')}</small></div></div>`).join('') || '<p class="muted">История пока пуста</p>'}<div class="account-actions" style="margin-top:18px"><button data-edit-account="${id}">Редактировать</button><button data-action="${a.status === 'archived' ? 'restore' : 'archive'}" data-id="${id}">${a.status === 'archived' ? 'Восстановить' : 'Архивировать'}</button><button data-action="close-account" data-id="${id}">Закрыть</button></div>`,
+    `<div class="detail-grid"><div class="detail-box"><small>Текущий остаток</small><strong>${money(c.currentBalance, a.currency)}</strong></div><div class="detail-box"><small>Начисленные проценты</small><strong class="positive">${money(c.interest, a.currency)}</strong></div><div class="detail-box"><small>Сумма к окончанию</small><strong>${money(c.finalBalance, a.currency)}</strong></div><div class="detail-box"><small>Эффективная ставка</small><strong>${c.effectiveRate.toFixed(2)}%</strong></div></div><p><b>${esc(bankName(a.bankId))}</b> · ${esc(TYPE_NAMES[a.type] || a.type)} · ${Number(a.rate).toFixed(2)}% годовых</p><p class="muted small">${formatDate(a.startDate)} — ${formatDate(a.endDate)} · ${a.capitalization ? 'Капитализация' : 'Без капитализации'}</p>${linkUrl ? `<p><a class="link-pill" href="${esc(linkUrl)}" target="_blank" rel="noopener noreferrer">${linkLabel}</a></p>` : ''}<div class="account-actions"><button data-tx="${id}" data-txtype="deposit">Пополнить</button><button data-tx="${id}" data-txtype="withdraw">Снять</button><button data-tx="${id}" data-txtype="adjustment">Корректировка</button><button data-tx="${id}" data-txtype="rate">Изменить ставку</button><button data-calendar-add="${id}" data-caltype="end_date">В календарь · окончание</button>${a.nextInterestDate ? `<button data-calendar-add="${id}" data-caltype="interest_payment">В календарь · проценты</button>` : ''}</div><hr style="border:0;border-top:1px solid var(--border);margin:18px 0"><h3>Транзакции</h3>${tx.length ? tx.map(t => `<div class="event"><div class="event-main"><strong>${esc(t.type)} · ${formatDate(t.date)}</strong><small>${esc(t.comment || '')}</small></div><b>${money(t.amount, a.currency)}</b></div>`).join('') : '<p class="muted">Операций пока нет</p>'}<h3>История изменений</h3>${hist.slice(0, 10).map(h => `<div class="event"><div class="event-main"><strong>${esc(h.type)} · ${formatDate(h.date)}</strong><small>${esc(h.comment || '')}</small></div></div>`).join('') || '<p class="muted">История пока пуста</p>'}<div class="account-actions" style="margin-top:18px"><button data-edit-account="${id}">Редактировать</button><button data-action="${a.status === 'archived' ? 'restore' : 'archive'}" data-id="${id}">${a.status === 'archived' ? 'Восстановить' : 'Архивировать'}</button><button data-action="close-account" data-id="${id}">Закрыть</button></div>`,
     'Закрыть окно'
   );
   $('#modal-form').onsubmit = e => {
@@ -901,25 +1314,26 @@ function calendarExport(accountId, type, updateId = null, cancel = false) {
   }
   save();
   render();
-  toast(cancel ? 'Файл отмены создан — импортируйте его в календарь' : 'Файл .ics создан — импортируйте его в календарь');
+  toast(cancel ? 'Файл отмены создан' : 'Файл .ics создан — откройте его для импорта в календарь');
 }
 
 function exportICSAll() {
-  const items = activeAccounts().flatMap(a => [{ a, type: 'end_date', date: a.endDate }, { a, type: 'interest_payment', date: a.nextInterestDate }].filter(x => x.date));
+  const items = collectAllCalendarEvents();
   if (!items.length) return toast('Нет событий с указанными датами');
-  let combined = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Capital Tracker//RU\r\n';
+  let combined = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Capital Tracker//RU\r\nCALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\n';
   for (const x of items) {
     const content = makeICS({
-      uid: `${x.a.id}-${x.type}`,
-      title: data.settings.calendar?.includeDetails ? `${x.type === 'end_date' ? 'Окончание' : 'Выплата процентов'}: ${x.a.name}` : x.type === 'end_date' ? 'Окончание вклада' : 'Выплата процентов',
+      uid: x.uid,
+      title: x.title,
       date: x.date,
+      description: `${x.typeLabel} · Сумма: ${x.amountText} · Ставка: ${x.rate}%`,
       alarmDays: data.settings.calendar?.alarmDays || [14, 7, 1]
     });
-    combined += content.split('\r\n').slice(5, -1).join('\r\n') + '\r\n';
+    combined += content.split('\r\n').slice(5, -2).join('\r\n') + '\r\n';
   }
   combined += 'END:VCALENDAR\r\n';
-  downloadICS(combined, 'capital-events.ics');
-  toast('Общий календарный файл создан');
+  downloadICS(combined, `capital-calendar-${today()}.ics`);
+  toast(`Экспортировано событий: ${items.length}`);
 }
 
 function exportCSV() {
@@ -938,19 +1352,46 @@ function exportCSV() {
   URL.revokeObjectURL(url);
 }
 
+// Настройка входа по PIN-коду (минимум 4 цифры)
 function setup() {
   const app = $('#app');
   if (hasVault()) {
     lockScreen(true);
     return;
   }
-  app.innerHTML = `<div class="lock-screen"><div class="lock-card"><div class="brandmark">К</div><h1>Добро пожаловать</h1><p>Создайте пароль для шифрования финансовых данных. Пароль нельзя восстановить — сохраните его надёжно.</p><form id="setup-form"><label>Пароль (не менее 10 символов)<input name="pass" type="password" minlength="10" autocomplete="new-password" required></label><label>Повторите пароль<input name="confirm" type="password" minlength="10" required></label><label class="checkline"><input type="checkbox" name="ack" required> Я сохранил пароль в надёжном месте</label><button class="primary">Создать защищённое хранилище</button></form><p class="small">Все данные будут зашифрованы в этом браузере. Не используйте приложение в приватном режиме.</p></div></div>`;
+  app.innerHTML = `
+    <div class="lock-screen">
+      <div class="lock-card">
+        <div class="brandmark">${appLogoSVG}</div>
+        <h1>Добро пожаловать</h1>
+        <p>Придумайте PIN-код (минимум 4 цифры) для защиты ваших финансовых данных на устройстве.</p>
+        <form id="setup-form">
+          <label>PIN-код (минимум 4 цифры)
+            <input name="pass" id="setup-pin" type="password" inputmode="numeric" pattern="\\d{4,}" minlength="4" maxlength="12" autocomplete="new-password" placeholder="••••" class="pin-input" required autofocus>
+          </label>
+          <label>Повторите PIN-код
+            <input name="confirm" id="setup-pin-confirm" type="password" inputmode="numeric" pattern="\\d{4,}" minlength="4" maxlength="12" placeholder="••••" class="pin-input" required>
+          </label>
+          <label class="checkline"><input type="checkbox" name="ack" required> Я запомнил свой PIN-код</label>
+          <button class="primary">Создать хранилище</button>
+        </form>
+        <p class="small">Все данные шифруются локально в этом браузере. Не используйте приватный режим.</p>
+      </div>
+    </div>
+  `;
+
+  ['setup-pin', 'setup-pin-confirm'].forEach(id => {
+    const el = $('#' + id);
+    el.addEventListener('input', () => { el.value = normalizePin(el.value); });
+  });
+
   $('#setup-form').onsubmit = async e => {
     e.preventDefault();
     const f = new FormData(e.target),
-      p = f.get('pass');
-    if (p !== f.get('confirm')) return toast('Пароли не совпадают');
-    if (p.length < 10) return toast('Пароль должен содержать не менее 10 символов');
+      p = normalizePin(f.get('pass')),
+      c = normalizePin(f.get('confirm'));
+    if (p.length < 4) return toast('PIN-код должен состоять минимум из 4 цифр');
+    if (p !== c) return toast('PIN-коды не совпадают');
     password = p;
     data = blank();
     writeVault(await encryptData(data, password));
@@ -960,11 +1401,33 @@ function setup() {
   };
 }
 
+// Экран разблокировки по PIN-коду или Face ID
 function lockScreen(autoBio = false) {
   password = '';
   data = null;
   const bioReady = hasBiometrics();
-  $('#app').innerHTML = `<div class="lock-screen"><div class="lock-card"><div class="brandmark">К</div><h1>Капитал заблокирован</h1><p>Введите пароль${bioReady ? ' или используйте Face ID' : ''}, чтобы расшифровать локальные данные.</p>${bioReady ? `<button type="button" id="bio-unlock-btn" class="primary" style="width:100%;margin-bottom:14px">Войти по Face ID</button>` : ''}<form id="unlock-form"><label>Пароль<input name="pass" type="password" autocomplete="current-password" required ${bioReady ? '' : 'autofocus'}></label><button class="${bioReady ? '' : 'primary'}">Разблокировать паролем</button></form><p class="small">Если вы забыли пароль, восстановить данные невозможно. Используйте сохранённый JSON-бэкап.</p></div></div>`;
+  $('#app').innerHTML = `
+    <div class="lock-screen">
+      <div class="lock-card">
+        <div class="brandmark">${appLogoSVG}</div>
+        <h1>Капитал</h1>
+        <p>Введите PIN-код${bioReady ? ' или используйте Face ID' : ''}, чтобы открыть приложение.</p>
+        ${bioReady ? `<button type="button" id="bio-unlock-btn" class="primary" style="width:100%;margin-bottom:14px">Войти по Face ID</button>` : ''}
+        <form id="unlock-form">
+          <label>PIN-код
+            <input name="pass" id="unlock-pin" type="password" inputmode="numeric" pattern="\\d{4,}" minlength="4" maxlength="12" autocomplete="current-password" placeholder="••••" class="pin-input" required ${bioReady ? '' : 'autofocus'}>
+          </label>
+          <button class="${bioReady ? '' : 'primary'}">Войти</button>
+        </form>
+        <p class="small">При утере PIN-кода восстановить данные можно только из резервной JSON-копии.</p>
+      </div>
+    </div>
+  `;
+
+  const pinEl = $('#unlock-pin');
+  pinEl.addEventListener('input', () => {
+    pinEl.value = normalizePin(pinEl.value);
+  });
 
   const doBioUnlock = async () => {
     if (isAuthenticating) return;
@@ -990,7 +1453,8 @@ function lockScreen(autoBio = false) {
 
   $('#unlock-form').onsubmit = async e => {
     e.preventDefault();
-    const p = new FormData(e.target).get('pass');
+    const p = normalizePin(new FormData(e.target).get('pass'));
+    if (p.length < 4) return toast('Введите минимум 4 цифры');
     try {
       data = await decryptData(readVault(), p);
       password = p;
@@ -998,8 +1462,10 @@ function lockScreen(autoBio = false) {
       render();
       scheduleLock();
       if (!data.onboarded) onboarding();
-    } catch (err) {
-      toast(err.message);
+    } catch {
+      toast('Неверный PIN-код');
+      pinEl.value = '';
+      pinEl.focus();
     }
   };
 }
@@ -1008,7 +1474,7 @@ function onboarding() {
   if (data.onboarded) return;
   openModal(
     'Начнём с банка',
-    `<p class="muted">Шаг 1 из 3. Добавьте банк, чтобы привязать к нему первый вклад. Можно пропустить.</p><div class="form-grid"><label class="wide">Название банка<input name="bank" placeholder="Например, Банк"></label></div>`,
+    `<p class="muted">Шаг 1 из 2. Добавьте банк, чтобы привязать к нему первый вклад. Можно пропустить.</p><div class="form-grid"><label class="wide">Название банка<input name="bank" placeholder="Например, Сбербанк"></label></div>`,
     'Продолжить'
   );
   $('#modal-form').onsubmit = e => {
@@ -1252,15 +1718,23 @@ function applyTheme(theme) {
 
 function changePassword() {
   openModal(
-    'Сменить пароль',
-    `<label>Текущий пароль<input name="old" type="password" required></label><label>Новый пароль (не менее 10 символов)<input name="next" type="password" minlength="10" required></label><label>Повторите новый пароль<input name="confirm" type="password" minlength="10" required></label>`
+    'Сменить PIN-код',
+    `<label>Текущий PIN-код<input id="old-pin" name="old" type="password" inputmode="numeric" class="pin-input" required></label><label>Новый PIN-код (минимум 4 цифры)<input id="new-pin" name="next" type="password" inputmode="numeric" minlength="4" maxlength="12" class="pin-input" required></label><label>Повторите новый PIN-код<input id="confirm-pin" name="confirm" type="password" inputmode="numeric" minlength="4" maxlength="12" class="pin-input" required></label>`
   );
+  ['old-pin', 'new-pin', 'confirm-pin'].forEach(id => {
+    const el = $('#' + id);
+    el.addEventListener('input', () => { el.value = normalizePin(el.value); });
+  });
   $('#modal-form').onsubmit = async e => {
     e.preventDefault();
     const f = new FormData(e.target);
-    if (f.get('old') !== password) return toast('Текущий пароль указан неверно');
-    if (f.get('next') !== f.get('confirm')) return toast('Новые пароли не совпадают');
-    password = f.get('next');
+    const oldP = normalizePin(f.get('old'));
+    const nextP = normalizePin(f.get('next'));
+    const confP = normalizePin(f.get('confirm'));
+    if (oldP !== password) return toast('Текущий PIN-код указан неверно');
+    if (nextP.length < 4) return toast('Новый PIN-код должен содержать минимум 4 цифры');
+    if (nextP !== confP) return toast('Новые PIN-коды не совпадают');
+    password = nextP;
     writeVault(await encryptData(data, password));
     if (hasBiometrics()) {
       isAuthenticating = true;
@@ -1268,14 +1742,14 @@ function changePassword() {
         await enableBiometrics(password);
       } catch {
         disableBiometrics();
-        toast('Пароль изменён, но Face ID отключён — включите его заново в настройках');
+        toast('PIN-код изменён, но Face ID отключён — включите его заново в настройках');
       } finally {
         isAuthenticating = false;
       }
     }
     modal = null;
     render();
-    toast('Пароль изменён');
+    toast('PIN-код изменён');
   };
 }
 
@@ -1325,14 +1799,7 @@ function installGlobal() {
       closeModal();
     } else if (!e.ctrlKey && !e.metaKey && e.target.tagName !== 'INPUT' && e.target.tagName !== 'TEXTAREA' && e.key.toLowerCase() === 'n') {
       accountForm();
-    } else if (e.key === '?' && e.target.tagName !== 'INPUT') {
-      toast('Горячие клавиши: N — новый счёт, Ctrl/⌘+K — поиск, Esc — закрыть окно, E — экспорт, I — импорт');
     }
-  });
-  document.addEventListener('keydown', e => {
-    if (!data || e.target.matches('input,textarea,select')) return;
-    if (e.key.toLowerCase() === 'e') exportAll();
-    if (e.key.toLowerCase() === 'i') importFile('merge');
   });
   document.addEventListener('visibilitychange', () => {
     if (!data || isAuthenticating) return;
@@ -1352,7 +1819,6 @@ function installGlobal() {
   });
 }
 
-// Удаляем старый Service Worker и его кэши, чтобы не было белого экрана
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.unregister())).catch(() => {});
 }

@@ -36,11 +36,10 @@ function periodsPerYear(payment) {
   return payment === 'daily' ? 365 : payment === 'monthly' ? 12 : payment === 'quarterly' ? 4 : 1;
 }
 
-export function calculateAccount(account, transactions = [], taxLimit = 0) {
+export function calculateAccount(account, transactions = []) {
   const start = account.startDate || new Date().toISOString().slice(0, 10);
   const end = account.endDate || dateAdd(start, 365);
   const finish = end < start ? start : end;
-  const endYear = Number(finish.slice(0, 4)) || new Date().getFullYear();
 
   let balance = Number(account.initialAmount) || 0;
   let interest = 0;
@@ -92,15 +91,8 @@ export function calculateAccount(account, transactions = [], taxLimit = 0) {
   interest += inc;
   if (account.capitalization) balance += inc;
 
-  const gross = interest;
-  // Рублёвые счета со ставкой <= 1% освобождены от налога по ст. 214.2 НК РФ
-  const isExemptLowRate = (account.currency || 'RUB') === 'RUB' && Number(account.rate || 0) <= 1;
-  const effectiveTaxLimit = getAnnualTaxLimit(endYear, Number(account.taxLimit ?? taxLimit) || 0);
-  const taxable = account.taxEnabled && !isExemptLowRate ? Math.max(0, gross - effectiveTaxLimit) : 0;
-  const tax = Math.round(taxable * 0.13);
-
+  const gross = Math.round(interest);
   const finalBalance = Math.round(account.capitalization ? balance : balance + gross);
-  const cleanProfit = Math.round(gross) - tax;
   const days = daysBetween(start, finish);
   const effective = days
     ? (Math.pow(Math.max(0.000001, 1 + gross / Math.max(1, Number(account.initialAmount) || 1)), 365 / days) - 1) * 100
@@ -116,10 +108,11 @@ export function calculateAccount(account, transactions = [], taxLimit = 0) {
     }, Number(account.initialAmount) || 0)
   );
 
+  // Налог на отдельный вклад не начисляется — он считается совокупно только на главном экране
   return {
-    interest: Math.round(gross),
-    tax,
-    netProfit: cleanProfit,
+    interest: gross,
+    tax: 0,
+    netProfit: gross,
     finalBalance,
     days,
     effectiveRate: Number.isFinite(effective) ? effective : 0,

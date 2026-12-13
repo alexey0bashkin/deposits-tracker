@@ -1640,3 +1640,238 @@ tbody tr:last-child td {
 .link-pill:active {
   transform: scale(0.96);
 }
+
+/* Поле ввода PIN-кода */
+.pin-input {
+  text-align: center;
+  font-size: 24px !important;
+  font-weight: 800;
+  letter-spacing: 0.35em;
+  font-variant-numeric: tabular-nums;
+}
+
+.brandmark svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: inherit;
+}
+
+/* Быстрый выбор процентной ставки (чипы) */
+.rate-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 8px 0 2px;
+  scrollbar-width: none;
+}
+.rate-chips::-webkit-scrollbar {
+  display: none;
+}
+.rate-chip {
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--surface2);
+  color: var(--text);
+  flex: none;
+}
+.rate-chip.active {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+/* Карточки счетов и вкладов (адаптив для телефона и десктопа) */
+.acc-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+}
+
+.acc-card {
+  position: relative;
+  overflow: hidden;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 16px 16px 16px 20px;
+  cursor: pointer;
+  display: grid;
+  gap: 8px;
+  transition: transform 0.18s var(--spring), background-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.acc-card:hover {
+  background: color-mix(in srgb, var(--surface2) 70%, var(--surface) 30%);
+  box-shadow: var(--shadow);
+}
+
+.acc-card:active {
+  transform: scale(0.985);
+}
+
+.acc-card-stripe {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  background: var(--bank-accent, var(--accent));
+}
+
+.acc-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.acc-card-bank {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.acc-card-bank span:last-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.acc-card-title {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+}
+
+.acc-card-money {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.acc-card-sum {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.acc-card-rate {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent2);
+  padding: 3px 9px;
+  border-radius: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.acc-card-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.acc-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+/* Карточки банков (удобный мобильный формат) */
+.bank-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.bank-card {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 16px;
+  display: grid;
+  gap: 14px;
+}
+
+.bank-card-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.bank-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  color: #ffffff;
+  font-size: 19px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.bank-card-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.bank-card-info strong {
+  display: block;
+  font-size: 16px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bank-card-info small {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bank-card-asv {
+  background: var(--surface);
+  border-radius: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+}
+
+.bank-card-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.bank-card-actions button {
+  background: var(--surface);
+}
+
+@media (max-width: 720px) {
+  .acc-cards-grid,
+  .bank-cards-grid {
+    grid-template-columns: 1fr;
+  }
+}
