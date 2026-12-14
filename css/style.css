@@ -388,13 +388,16 @@ a {
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 24px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--border);
+  padding: 14px 18px;
+  border-radius: 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
 }
 
 .topbar-title-group {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px 16px;
@@ -402,11 +405,26 @@ a {
   min-width: 0;
 }
 
+.topbar-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.topbar-eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+}
+
 .topbar h1 {
-  font-size: 30px;
+  font-size: 26px;
   font-weight: 800;
-  letter-spacing: -0.035em;
-  line-height: 1.1;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -416,16 +434,14 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 12px;
+  padding: 6px 13px;
   border-radius: 999px;
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: var(--surface2);
   color: var(--muted);
   font-size: 13px;
   font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1.2;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
 }
 
 .topbar-date-dot {
@@ -536,6 +552,61 @@ a {
 .toolbar select {
   width: auto;
   min-width: 150px;
+}
+
+/* Поле поиска с кнопкой очистки справа */
+.search-field-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 280px;
+  min-width: 0;
+}
+
+.search-field-wrap input {
+  width: 100%;
+  max-width: 100%;
+  padding-right: 38px;
+}
+
+.search-field-wrap input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.search-clear-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%) scale(0.85);
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--muted) 22%, transparent);
+  color: var(--muted);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.15s ease, transform 0.16s var(--spring), background-color 0.15s ease, color 0.15s ease;
+}
+
+.search-clear-btn.visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(-50%) scale(1);
+}
+
+.search-clear-btn:hover {
+  background: color-mix(in srgb, var(--muted) 34%, transparent);
+  color: var(--text);
+}
+
+.search-clear-btn:active {
+  transform: translateY(-50%) scale(0.9);
 }
 
 /* Бейджи статусов */
@@ -1347,7 +1418,8 @@ a {
 }
 
 .cal-cell {
-  min-height: 58px;
+  position: relative;
+  min-height: 62px;
   padding: 8px 4px;
   border-radius: 14px;
   border: 1.5px solid transparent;
@@ -1359,6 +1431,7 @@ a {
   justify-content: space-between;
   gap: 6px;
   font-variant-numeric: tabular-nums;
+  transition: transform 0.16s var(--spring), background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
 
 button.cal-cell:hover {
@@ -1382,37 +1455,82 @@ button.cal-cell:hover {
   font-weight: 600;
 }
 
+/* Выделение ячеек, в которых есть вклады / выплаты */
+.cal-cell.has-events {
+  background: color-mix(in srgb, var(--accent) 11%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.cal-cell.has-events .cal-day-num {
+  font-weight: 800;
+  color: var(--accent);
+}
+
+/* Если в день только выплата процентов — зелёный акцент */
+.cal-cell.has-events:has(.cal-dot.int):not(:has(.cal-dot.end)) {
+  background: color-mix(in srgb, var(--green) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--green) 36%, transparent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--green) 10%, transparent);
+}
+
+.cal-cell.has-events:has(.cal-dot.int):not(:has(.cal-dot.end)) .cal-day-num {
+  color: var(--green);
+}
+
+/* Если в день и окончание вклада, и выплата процентов — двойной акцент */
+.cal-cell.has-events:has(.cal-dot.end):has(.cal-dot.int) {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 13%, var(--surface)) 0%,
+    color-mix(in srgb, var(--green) 13%, var(--surface)) 100%
+  );
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--green) 42%);
+}
+
+button.cal-cell.has-events:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 14px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
 .cal-cell.today .cal-day-num {
   background: var(--accent2);
   color: var(--accent);
   font-weight: 800;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 
 .cal-cell.selected {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  border-color: var(--accent) !important;
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface)) !important;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
 .cal-cell.selected .cal-day-num {
   background: var(--accent);
-  color: #ffffff;
-  font-weight: 700;
+  color: #ffffff !important;
+  font-weight: 800;
+  box-shadow: none;
 }
 
+/* Полоски-индикаторы вместо мелких точек */
 .cal-dots {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
+  width: 100%;
+  padding: 0 6px;
   min-height: 7px;
 }
 
 .cal-dot {
   display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex: none;
+  flex: 1 1 auto;
+  max-width: 18px;
+  min-width: 7px;
+  height: 5px;
+  border-radius: 999px;
 }
 
 .cal-dot.end {
@@ -1437,7 +1555,12 @@ button.cal-cell:hover {
 .cal-legend span {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+}
+
+.cal-legend .cal-dot {
+  width: 14px;
+  flex: none;
 }
 
 .account-actions {
@@ -1628,6 +1751,22 @@ button.cal-cell:hover {
 .legend-list {
   display: grid;
   gap: 10px;
+}
+
+.bank-legend-item[data-open-bank] {
+  cursor: pointer;
+  padding: 8px 10px;
+  margin: 0 -10px;
+  border-radius: 13px;
+  transition: background-color 0.16s ease, transform 0.14s var(--spring);
+}
+
+.bank-legend-item[data-open-bank]:hover {
+  background: var(--surface2);
+}
+
+.bank-legend-item[data-open-bank]:active {
+  transform: scale(0.985);
 }
 
 .legend-row {
@@ -2060,6 +2199,36 @@ button.cal-cell:hover {
   transform: scale(0.96);
 }
 
+/* Кнопки-чипы выбора напоминаний в настройках */
+.alarm-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.alarm-chip {
+  min-height: 38px;
+  padding: 7px 14px;
+  border-radius: 12px;
+  background: var(--surface2);
+  color: var(--text);
+  border: 1.5px solid transparent;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease, transform 0.16s var(--spring);
+}
+
+.alarm-chip:hover {
+  background: color-mix(in srgb, var(--surface2) 82%, var(--accent) 10%);
+}
+
+.alarm-chip.active {
+  background: var(--accent2);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
 /* =========================================================
    Адаптация: Планшеты (<= 1050px)
    ========================================================= */
@@ -2079,6 +2248,25 @@ button.cal-cell:hover {
    Адаптация: Мобильные устройства (<= 720px)
    ========================================================= */
 @media (max-width: 720px) {
+  .section-head {
+    flex-direction: row;
+    align-items: flex-start;
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .section-head > div:first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .section-head .link-pill,
+  .section-head button,
+  .section-head > a {
+    flex: 0 0 auto;
+    margin-left: auto;
+  }
+
   /* Запрет авто-зума iOS Safari при фокусе на полях */
   input,
   select,
@@ -2104,17 +2292,19 @@ button.cal-cell:hover {
 
   .topbar {
     margin-bottom: 16px;
-    padding-bottom: 12px;
+    padding: 12px 14px;
+    border-radius: 18px;
   }
 
   .topbar-title-group {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 6px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
 
   .topbar h1 {
-    font-size: 26px;
+    font-size: 22px;
   }
 
   .topbar-date {
@@ -2173,7 +2363,7 @@ button.cal-cell:hover {
     height: 19px;
   }
 
-  /* Нижняя плавающая капсула навигации */
+  /* Нижняя плавающая прозрачная капсула навигации с ползунком как в Telegram */
   .mobile-nav {
     position: fixed;
     display: flex;
@@ -2181,38 +2371,63 @@ button.cal-cell:hover {
     bottom: 0;
     left: 0;
     right: 0;
-    padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
-    background: linear-gradient(to top, var(--bg) 52%, transparent 100%);
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    background: transparent;
     pointer-events: none;
     z-index: 25;
   }
 
   .mobile-nav-pill {
     pointer-events: auto;
+    position: relative;
     width: 100%;
     max-width: 460px;
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
     align-items: center;
-    gap: 2px;
+    gap: 0;
     padding: 4px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.84);
+    background: rgba(255, 255, 255, 0.66);
     backdrop-filter: blur(28px) saturate(190%);
     -webkit-backdrop-filter: blur(28px) saturate(190%);
-    border: 0.5px solid rgba(60, 60, 67, 0.14);
+    border: 0.5px solid rgba(60, 60, 67, 0.16);
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.05);
+    touch-action: pan-y;
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   :root[data-theme="dark"] .mobile-nav-pill {
-    background: rgba(34, 34, 36, 0.84);
-    border: 0.5px solid rgba(255, 255, 255, 0.14);
+    background: rgba(28, 28, 30, 0.66);
+    border: 0.5px solid rgba(255, 255, 255, 0.16);
     box-shadow: 0 10px 36px rgba(0, 0, 0, 0.55);
   }
 
+  .mobile-nav-indicator {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 4px;
+    width: calc((100% - 8px) / var(--tab-count, 6));
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--accent) 16%, rgba(255, 255, 255, 0.55));
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+    transform: translateX(calc(var(--active-idx, 0) * 100%));
+    transition: transform 0.28s var(--spring);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  :root[data-theme="dark"] .mobile-nav-indicator {
+    background: color-mix(in srgb, var(--accent) 22%, rgba(255, 255, 255, 0.08));
+  }
+
   .mobile-nav button {
+    position: relative;
+    z-index: 1;
     border: 0;
-    background: transparent;
+    background: transparent !important;
     min-width: 0;
     min-height: 48px;
     padding: 4px 1px;
@@ -2226,7 +2441,7 @@ button.cal-cell:hover {
     justify-content: center;
     gap: 2px;
     border-radius: 999px;
-    transition: background-color 0.22s ease, color 0.22s ease, transform 0.18s var(--spring);
+    transition: color 0.22s ease, transform 0.18s var(--spring);
   }
 
   .mobile-nav button:hover {
@@ -2239,7 +2454,6 @@ button.cal-cell:hover {
 
   .mobile-nav button.active {
     color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
 
   .mobile-nav .m-icon {
@@ -2342,16 +2556,66 @@ button.cal-cell:hover {
     grid-template-columns: 1fr 1fr;
   }
 
+  /* Фильтры и поиск на мобильных экранах: поиск + кнопки вида в первой строке, фильтры ниже на всю ширину */
+  .toolbar {
+    width: 100%;
+    max-width: 100%;
+    gap: 8px;
+  }
+
+  .toolbar .search-field-wrap,
   .toolbar input {
-    max-width: none;
-    flex: 1;
-    min-width: 100%;
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .toolbar.toolbar-with-view .search-field-wrap,
+  .toolbar.toolbar-with-view > input {
+    order: 1;
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .toolbar.toolbar-with-view .view-toggle {
+    order: 2;
+    flex: 0 0 auto;
+    height: 46px;
+    padding: 4px;
+    border-radius: 13px;
+  }
+
+  .toolbar.toolbar-with-view .view-toggle-btn {
+    width: 38px;
+    height: 36px;
+    min-height: 36px;
+    border-radius: 10px;
   }
 
   .toolbar select,
   .tg-select.in-toolbar {
-    flex: 1;
+    order: 3;
+    flex: 1 1 100%;
+    width: 100%;
     min-width: 0;
+    max-width: 100%;
+  }
+
+  .tg-select.in-toolbar .tg-select-trigger {
+    width: 100%;
+    padding: 10px 14px;
+    gap: 8px;
+  }
+
+  .tg-select.in-toolbar .tg-select-menu {
+    left: 0;
+    right: 0;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .event {
@@ -2372,8 +2636,8 @@ button.cal-cell:hover {
   }
 
   .cal-cell {
-    min-height: 48px;
-    padding: 5px 2px;
+    min-height: 52px;
+    padding: 6px 2px;
     border-radius: 12px;
   }
 
@@ -2437,32 +2701,358 @@ button.cal-cell:hover {
   }
 }
 
-/* Кнопки-чипы выбора напоминаний в настройках */
-.alarm-chips {
+/* Переключатель вида Карточки / Список */
+.view-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  gap: 2px;
+  flex-shrink: 0;
+  justify-self: end;
+}
+
+.view-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+
+.view-toggle-btn:hover {
+  color: var(--text);
+}
+
+.view-toggle-btn.active {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+@media (min-width: 721px) {
+  .toolbar.toolbar-with-view {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .toolbar.toolbar-with-view .search-field-wrap,
+  .toolbar.toolbar-with-view input {
+    flex: 1 1 200px;
+  }
+  .toolbar.toolbar-with-view .tg-select,
+  .toolbar.toolbar-with-view select {
+    flex: 1 1 160px;
+  }
+}
+
+/* Компактный строчный список счетов и вкладов */
+.acc-rows-list,
+.bank-rows-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.acc-row,
+.bank-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--bank-accent, var(--accent));
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.15s ease;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.acc-row:hover,
+.bank-row:hover {
+  background: var(--surface);
+}
+
+.acc-row-main,
+.bank-row-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.acc-row-info,
+.bank-row-info {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.acc-row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.acc-row-title-line strong,
+.bank-row-info strong {
+  display: block;
+  font-size: 15px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.acc-row-info small,
+.bank-row-info small {
+  display: block;
+  color: var(--muted);
+  font-size: 12.5px;
+  margin-top: 2px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.acc-row-right,
+.bank-row-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  text-align: right;
+}
+
+.acc-row-money b,
+.bank-row-money b {
+  display: block;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.acc-row-money span,
+.bank-row-money span {
+  display: block;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.acc-row-ics {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.bank-avatar-sm {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  flex: 0 0 34px;
+  font-size: 14px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  line-height: 1;
+  user-select: none;
+}
+
+.bank-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bank-row-actions button {
+  min-height: 30px;
+  width: 30px;
+  padding: 0;
+  font-size: 13px;
+}
+
+/* Профиль: кружок-аватар, кнопка в сайдбаре и в правом верхнем углу на мобильном */
+.profile-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 14px;
+  line-height: 1;
+  flex-shrink: 0;
+  user-select: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+}
+
+.sidebar-profile-btn {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.sidebar-profile-btn:hover {
+  background: var(--surface);
+  border-color: var(--accent);
+}
+
+.sidebar-profile-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.sidebar-profile-meta strong {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-profile-meta small {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sidebar-profile-chevron {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mobile-profile-btn {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px 3px 3px;
+  min-height: 38px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  color: var(--text);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mobile-profile-btn:not(:has(.mobile-profile-name)) {
+  padding: 2px;
+}
+
+.mobile-profile-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  max-width: 110px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 720px) {
+  .mobile-profile-btn {
+    display: inline-flex;
+  }
+  .topbar-date {
+    display: none;
+  }
+}
+
+/* Модальное окно профиля */
+.profile-modal-preview {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border-radius: 16px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+}
+
+.profile-avatar-lg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 22px;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+}
+
+.profile-preview-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.profile-preview-text strong {
+  font-size: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.profile-colors {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 6px;
 }
 
-.alarm-chip {
-  min-height: 38px;
-  padding: 7px 14px;
-  border-radius: 12px;
-  background: var(--surface2);
-  color: var(--text);
-  border: 1.5px solid transparent;
-  font-size: 13px;
-  font-weight: 600;
-  transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease, transform 0.16s var(--spring);
+.profile-color-dot {
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
 }
 
-.alarm-chip:hover {
-  background: color-mix(in srgb, var(--surface2) 82%, var(--accent) 10%);
-}
-
-.alarm-chip.active {
-  background: var(--accent2);
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+.profile-color-dot.active {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text);
 }
