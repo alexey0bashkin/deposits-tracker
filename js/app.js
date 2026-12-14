@@ -36,6 +36,65 @@ function getSessionPin() {
   }
 }
 
+function formatBackupDateTime(iso) {
+  if (!iso) return 'не указано';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const datePart = new Intl.DateTimeFormat('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric'
+  }).format(d);
+  const timePart = new Intl.DateTimeFormat('ru-RU', {
+    hour: '2-digit',
+    minute: '2-digit'
+  }).format(d);
+  return `${datePart} в ${timePart}`;
+}
+
+function extractBackupMeta(parsed, fileName = '') {
+  const d = parsed?.data || {};
+  const rawProfileName = String(d?.settings?.profile?.name || '').trim();
+  const profileName = rawProfileName || 'Без имени (Профиль)';
+  const profileColor = d?.settings?.profile?.color || '#2563eb';
+  const exportedIso = parsed?.exportedAt || d?.settings?.lastBackupAt || d?.settings?.updatedAt || '';
+  const exportedText = formatBackupDateTime(exportedIso);
+  const banksCount = (d.banks || []).length;
+  const accountsCount = (d.accounts || []).length;
+  const txCount = (d.transactions || []).length;
+
+  return {
+    fileName,
+    profileName,
+    profileInitial: (Array.from(rawProfileName || 'П')[0] || 'П').toUpperCase(),
+    profileColor,
+    exportedIso,
+    exportedText,
+    banksCount,
+    accountsCount,
+    txCount,
+    statsText: `банков: ${banksCount}, счетов: ${accountsCount}, операций: ${txCount}`
+  };
+}
+
+function renderBackupMetaCardHTML(meta) {
+  return `
+    <div style="padding:12px 14px;border-radius:14px;background:var(--surface2);border:1px solid var(--border);margin-bottom:12px;text-align:left">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+        <span class="profile-avatar" style="width:32px;height:32px;font-size:14px;flex:none;background:${esc(meta.profileColor)}">${esc(meta.profileInitial)}</span>
+        <div style="min-width:0">
+          <div style="font-weight:600;font-size:14px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(meta.profileName)}</div>
+          ${meta.fileName ? `<div class="muted small" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(meta.fileName)}</div>` : ''}
+        </div>
+      </div>
+      <div class="small" style="display:flex;flex-direction:column;gap:4px;color:var(--text)">
+        <div><span class="muted">Создан:</span> <b>${esc(meta.exportedText)}</b></div>
+        <div><span class="muted">Данные:</span> ${esc(meta.statsText)}</div>
+      </div>
+    </div>
+  `;
+}
+
 let data = null,
   password = '',
   page = 'dashboard',
@@ -611,7 +670,6 @@ function applyUniversalSearch(html, ctx) {
         }
       }
     } else {
-      // Если views.js сам отфильтровал карточки по названию и скрыл совпадение по сумме/тегу/комментарию
       const matched = filterAccountsForContext(ctx);
       const emptyEl = tpl.content.querySelector('.empty');
       if (emptyEl && matched.length) {
@@ -782,7 +840,7 @@ function confirmModal({ title, message, details = '', confirmLabel = 'Подтв
     title,
     `
       <p style="margin:0 0 10px;line-height:1.5">${esc(message)}</p>
-      ${details ? `<p class="muted small" style="margin:0;line-height:1.45">${esc(details)}</p>` : ''}
+      ${details ? `<p class="muted small" style="margin:0;line-height:1.45">${details}</p>` : ''}
     `,
     confirmLabel
   );
@@ -1188,18 +1246,14 @@ function importFile(mode) {
       if (!file) return;
       const parsed = validateBackup(JSON.parse(await file.text()));
       const isReplace = mode === 'replace';
-      const stats = [
-        `банков: ${(parsed.data.banks || []).length}`,
-        `счетов: ${(parsed.data.accounts || []).length}`,
-        `операций: ${(parsed.data.transactions || []).length}`
-      ].join(', ');
+      const meta = extractBackupMeta(parsed, file.name);
 
       confirmModal({
         title: isReplace ? 'Заменить данные из файла?' : 'Объединить данные из файла?',
         message: isReplace
           ? 'Все текущие банки, счета, операции и история на устройстве будут полностью заменены данными из выбранного JSON-файла.'
           : 'Записи из файла будут объединены с текущими по ID. При совпадении сохранится более свежая версия.',
-        details: `Файл «${file.name}» (${stats})`,
+        details: renderBackupMetaCardHTML(meta),
         confirmLabel: isReplace ? 'Заменить' : 'Объединить',
         danger: isReplace,
         onConfirm: () => {
@@ -1449,133 +1503,197 @@ async function setup() {
   }
 
   setSessionPin('');
-  let step = 1;
-  let firstPin = '';
-  let currentPin = '';
-  const maxLen = 6;
 
-  app.innerHTML = `
-    <div class="lock-screen">
-      <div class="lock-card">
-        <div class="brandmark">${appLogoSVG}</div>
-        <h1 id="setup-title">Придумайте PIN-код</h1>
-        <p id="setup-desc">Введите от 4 до 6 цифр для защиты данных на устройстве.</p>
-        <div class="pin-dots" id="pin-dots"></div>
-        ${renderKeypadHTML()}
-        <div class="pin-submit-row" id="pin-next-row" style="display:none">
-          <button type="button" class="primary" id="pin-next-btn">Продолжить</button>
-        </div>
-        <div class="pin-submit-row" id="pin-reset-row" style="display:none">
-          <button type="button" class="ghost" id="pin-reset-step">Задать другой PIN-код</button>
-        </div>
-        <p class="small">Все данные шифруются локально. Запомните PIN-код — восстановить его невозможно.</p>
-      </div>
-    </div>
-  `;
-
-  const titleEl = $('#setup-title');
-  const descEl = $('#setup-desc');
-  const dotsEl = $('#pin-dots');
-  const nextRow = $('#pin-next-row');
-  const nextBtn = $('#pin-next-btn');
-  const resetRow = $('#pin-reset-row');
-
-  const updateUI = () => {
-    titleEl.textContent = step === 1 ? 'Придумайте PIN-код' : 'Повторите PIN-код';
-    descEl.textContent = step === 1
-      ? 'Введите от 4 до 6 цифр для защиты данных на устройстве.'
-      : 'Введите тот же PIN-код ещё раз для подтверждения.';
-
-    const dotsCount = step === 1 ? Math.max(4, currentPin.length) : firstPin.length;
-    if (dotsEl.children.length !== dotsCount) {
-      dotsEl.innerHTML = Array.from({ length: dotsCount }, () => `<span class="pin-dot"></span>`).join('');
-    }
-    [...dotsEl.children].forEach((dot, i) => dot.classList.toggle('filled', i < currentPin.length));
-
-    if (step === 1 && currentPin.length >= 4) {
-      nextRow.style.display = 'flex';
-      nextBtn.textContent = `Продолжить (${currentPin.length} цифр)`;
-    } else {
-      nextRow.style.display = 'none';
-    }
-    resetRow.style.display = step === 2 ? 'flex' : 'none';
-  };
-
-  const finishSetup = async () => {
+  const showPinCreator = (importedBackup = null, importedMeta = null) => {
     detachLockKeys();
-    password = firstPin;
-    setSessionPin(firstPin);
-    localStorage.setItem('dt_pin_len', String(firstPin.length));
-    data = blankData();
-    writeVault(await encryptData(data, password));
-    render();
-    toast('Защищённое хранилище создано');
-    onboarding();
-  };
+    let step = 1;
+    let firstPin = '';
+    let currentPin = '';
+    const maxLen = 6;
 
-  const pushDigit = d => {
-    if (currentPin.length >= maxLen) return;
-    currentPin += d;
-    if (step === 1) {
-      if (currentPin.length === maxLen) {
-        firstPin = currentPin;
-        currentPin = '';
-        step = 2;
+    app.innerHTML = `
+      <div class="lock-screen">
+        <div class="lock-card">
+          <div class="brandmark">${appLogoSVG}</div>
+          <h1 id="setup-title">Придумайте PIN-код</h1>
+          <p id="setup-desc">Введите от 4 до 6 цифр для защиты данных на устройстве.</p>
+          ${importedMeta ? renderBackupMetaCardHTML(importedMeta) : ''}
+          <div class="pin-dots" id="pin-dots"></div>
+          ${renderKeypadHTML()}
+          <div class="pin-submit-row" id="pin-next-row" style="display:none">
+            <button type="button" class="primary" id="pin-next-btn">Продолжить</button>
+          </div>
+          <div class="pin-submit-row" id="pin-reset-row" style="display:none">
+            <button type="button" class="ghost" id="pin-reset-step">Задать другой PIN-код</button>
+          </div>
+          <div class="pin-submit-row" style="margin-top:10px">
+            <button type="button" class="ghost" id="pin-back-welcome" style="font-size:13px">← Назад к выбору входа</button>
+          </div>
+          <p class="small">Все данные шифруются локально. Запомните PIN-код — восстановить его невозможно.</p>
+        </div>
+      </div>
+    `;
+
+    const titleEl = $('#setup-title');
+    const descEl = $('#setup-desc');
+    const dotsEl = $('#pin-dots');
+    const nextRow = $('#pin-next-row');
+    const nextBtn = $('#pin-next-btn');
+    const resetRow = $('#pin-reset-row');
+
+    const updateUI = () => {
+      titleEl.textContent = step === 1 ? 'Придумайте PIN-код' : 'Повторите PIN-код';
+      descEl.textContent = step === 1
+        ? 'Введите от 4 до 6 цифр для защиты данных на устройстве.'
+        : 'Введите тот же PIN-код ещё раз для подтверждения.';
+
+      const dotsCount = step === 1 ? Math.max(4, currentPin.length) : firstPin.length;
+      if (dotsEl.children.length !== dotsCount) {
+        dotsEl.innerHTML = Array.from({ length: dotsCount }, () => `<span class="pin-dot"></span>`).join('');
       }
-      updateUI();
-    } else {
-      updateUI();
-      if (currentPin.length === firstPin.length) {
-        if (currentPin === firstPin) {
-          setTimeout(finishSetup, 140);
-        } else {
-          dotsEl.classList.add('error');
-          toast('PIN-коды не совпадают');
-          setTimeout(() => {
-            dotsEl.classList.remove('error');
-            currentPin = '';
-            updateUI();
-          }, 380);
+      [...dotsEl.children].forEach((dot, i) => dot.classList.toggle('filled', i < currentPin.length));
+
+      if (step === 1 && currentPin.length >= 4) {
+        nextRow.style.display = 'flex';
+        nextBtn.textContent = `Продолжить (${currentPin.length} цифр)`;
+      } else {
+        nextRow.style.display = 'none';
+      }
+      resetRow.style.display = step === 2 ? 'flex' : 'none';
+    };
+
+    const finishSetup = async () => {
+      detachLockKeys();
+      password = firstPin;
+      setSessionPin(firstPin);
+      localStorage.setItem('dt_pin_len', String(firstPin.length));
+      if (importedBackup) {
+        data = { ...blankData(), ...importedBackup.data, onboarded: true };
+      } else {
+        data = blankData();
+      }
+      writeVault(await encryptData(data, password));
+      render();
+      scheduleLock();
+      if (importedBackup) {
+        toast(`Профиль «${importedMeta?.profileName || 'Профиль'}» восстановлен`);
+      } else {
+        toast('Защищённое хранилище создано');
+        onboarding();
+      }
+    };
+
+    const pushDigit = d => {
+      if (currentPin.length >= maxLen) return;
+      currentPin += d;
+      if (step === 1) {
+        if (currentPin.length === maxLen) {
+          firstPin = currentPin;
+          currentPin = '';
+          step = 2;
+        }
+        updateUI();
+      } else {
+        updateUI();
+        if (currentPin.length === firstPin.length) {
+          if (currentPin === firstPin) {
+            setTimeout(finishSetup, 140);
+          } else {
+            dotsEl.classList.add('error');
+            toast('PIN-коды не совпадают');
+            setTimeout(() => {
+              dotsEl.classList.remove('error');
+              currentPin = '';
+              updateUI();
+            }, 380);
+          }
         }
       }
-    }
-  };
+    };
 
-  const delDigit = () => {
-    if (!currentPin.length) return;
-    currentPin = currentPin.slice(0, -1);
-    updateUI();
-  };
+    const delDigit = () => {
+      if (!currentPin.length) return;
+      currentPin = currentPin.slice(0, -1);
+      updateUI();
+    };
 
-  $$('[data-pin-digit]').forEach(btn => (btn.onclick = () => pushDigit(btn.dataset.pinDigit)));
-  if ($('[data-pin-del]')) $('[data-pin-del]').onclick = delDigit;
-  nextBtn.onclick = () => {
-    if (currentPin.length < 4) return;
-    firstPin = currentPin;
-    currentPin = '';
-    step = 2;
-    updateUI();
-  };
-  $('#pin-reset-step').onclick = () => {
-    step = 1;
-    firstPin = '';
-    currentPin = '';
-    updateUI();
-  };
-
-  lockKeyHandler = e => {
-    if (/^\d$/.test(e.key)) { e.preventDefault(); pushDigit(e.key); }
-    else if (e.key === 'Backspace') { e.preventDefault(); delDigit(); }
-    else if (e.key === 'Enter' && step === 1 && currentPin.length >= 4) {
-      e.preventDefault();
+    $$('[data-pin-digit]').forEach(btn => (btn.onclick = () => pushDigit(btn.dataset.pinDigit)));
+    if ($('[data-pin-del]')) $('[data-pin-del]').onclick = delDigit;
+    nextBtn.onclick = () => {
+      if (currentPin.length < 4) return;
       firstPin = currentPin;
       currentPin = '';
       step = 2;
       updateUI();
-    }
+    };
+    $('#pin-reset-step').onclick = () => {
+      step = 1;
+      firstPin = '';
+      currentPin = '';
+      updateUI();
+    };
+    $('#pin-back-welcome').onclick = () => showWelcomeChoice();
+
+    lockKeyHandler = e => {
+      if (/^\d$/.test(e.key)) { e.preventDefault(); pushDigit(e.key); }
+      else if (e.key === 'Backspace') { e.preventDefault(); delDigit(); }
+      else if (e.key === 'Enter' && step === 1 && currentPin.length >= 4) {
+        e.preventDefault();
+        firstPin = currentPin;
+        currentPin = '';
+        step = 2;
+        updateUI();
+      }
+    };
+    document.addEventListener('keydown', lockKeyHandler);
+    updateUI();
   };
-  document.addEventListener('keydown', lockKeyHandler);
-  updateUI();
+
+  const showWelcomeChoice = () => {
+    detachLockKeys();
+    app.innerHTML = `
+      <div class="lock-screen">
+        <div class="lock-card">
+          <div class="brandmark">${appLogoSVG}</div>
+          <h1>Добро пожаловать</h1>
+          <p>Восстановите данные из резервной копии JSON или начните с чистого профиля.</p>
+
+          <div style="display:flex;flex-direction:column;gap:10px;margin:20px 0 14px">
+            <button type="button" class="primary" id="welcome-import-btn" style="width:100%;justify-content:center">
+              Загрузить JSON-бэкап
+            </button>
+            <button type="button" id="welcome-new-btn" style="width:100%;justify-content:center">
+              Новый пользователь
+            </button>
+          </div>
+
+          <p class="small">Все данные шифруются локально на вашем устройстве и никуда не передаются.</p>
+        </div>
+      </div>
+    `;
+
+    $('#welcome-new-btn').onclick = () => showPinCreator(null, null);
+
+    $('#welcome-import-btn').onclick = () => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.json,application/json';
+      input.onchange = async () => {
+        try {
+          const file = input.files[0];
+          if (!file) return;
+          const parsed = validateBackup(JSON.parse(await file.text()));
+          const meta = extractBackupMeta(parsed, file.name);
+          showPinCreator(parsed, meta);
+        } catch (e) {
+          toast(e.message || 'Не удалось прочитать JSON-файл');
+        }
+      };
+      input.click();
+    };
+  };
+
+  showWelcomeChoice();
 }
 
 function lockScreen(autoBio = false) {
@@ -1606,11 +1724,11 @@ function lockScreen(autoBio = false) {
         </div>
         <div id="empty-account-confirm" style="display:none;margin-top:12px;padding:12px;border-radius:14px;background:var(--surface2);text-align:left">
           <p class="small" style="margin:0 0 10px;color:var(--text)">
-            Старое зашифрованное хранилище будет удалено с этого устройства, и откроется новый пустой аккаунт.
+            Старое зашифрованное хранилище будет удалено с этого устройства, и откроется экран первого входа.
           </p>
           <div style="display:flex;gap:8px;justify-content:flex-end">
             <button type="button" class="ghost" id="cancel-empty-account" style="min-height:34px;padding:6px 12px;font-size:13px">Отмена</button>
-            <button type="button" class="danger" id="confirm-empty-account" style="min-height:34px;padding:6px 12px;font-size:13px">Создать пустой</button>
+            <button type="button" class="danger" id="confirm-empty-account" style="min-height:34px;padding:6px 12px;font-size:13px">Сбросить</button>
           </div>
         </div>
       </div>
