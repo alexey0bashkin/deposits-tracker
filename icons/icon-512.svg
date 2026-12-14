@@ -1,1 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#2563eb"/><path d="M16 43V21h8l8 11 8-11h8v22h-8V33l-8 10-8-10v10z" fill="white"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg512" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3b82f6" />
+      <stop offset="55%" stop-color="#1d4ed8" />
+      <stop offset="100%" stop-color="#1e3a8a" />
+    </linearGradient>
+    <linearGradient id="glow512" x1="384" y1="64" x2="160" y2="352" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="116" fill="url(#bg512)" />
+  <circle cx="384" cy="112" r="176" fill="url(#glow512)" />
+
+  <rect x="120" y="288" width="56" height="104" rx="28" fill="#ffffff" fill-opacity="0.45" />
+  <rect x="208" y="232" width="56" height="160" rx="28" fill="#ffffff" fill-opacity="0.72" />
+  <rect x="296" y="168" width="56" height="224" rx="28" fill="#ffffff" />
+
+  <path d="M128 224L228 168L304 184L384 112" stroke="#4ade80" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="384" cy="112" r="34" fill="#22c55e" stroke="#ffffff" stroke-width="14" />
+</svg>

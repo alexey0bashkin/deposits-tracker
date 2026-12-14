@@ -1,4 +1,5 @@
 cd C:\Users\alexe\Desktop\deposits-tracker
+cd C:\Users\a.bashkin\Desktop\deposits-tracker
 
 git add .
 git commit -m "Описание изменений"
