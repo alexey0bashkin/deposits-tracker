@@ -1224,11 +1224,27 @@ function wire() {
 }
 
 function exportAll() {
-  downloadJSON(makeBackup(data), `capital-backup-${today()}.json`);
-  data.settings.lastBackupAt = new Date().toISOString();
+  const now = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const datePart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const timePart = `${pad(now.getHours())}-${pad(now.getMinutes())}`;
+
+  const rawName = String(data?.settings?.profile?.name || '').trim();
+  const profileSlug = (rawName || 'profile')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[^a-z0-9а-я]+/gi, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40) || 'profile';
+
+  const fileName = `capital-${profileSlug}-${datePart}_${timePart}.json`;
+
+  downloadJSON(makeBackup(data), fileName);
+
+  data.settings.lastBackupAt = now.toISOString();
   data.settings.backupLog ??= [];
   data.settings.backupLog.unshift({
-    date: new Date().toISOString(),
+    date: now.toISOString(),
     device: navigator.userAgent.slice(0, 80),
     recordCount: data.banks.length + data.accounts.length + data.transactions.length + data.history.length
   });
