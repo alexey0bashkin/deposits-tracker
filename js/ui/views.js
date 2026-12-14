@@ -639,42 +639,44 @@ export function banksView(ctx) {
       ` : ''}
 
       ${items.length ? (viewMode === 'list' ? `
-        <div class="bank-rows-list">
-          ${items.map(({ bank: b, allCount, totalRub, asvLeft }) => {
-            const asvPct = Math.min(100, Math.round((totalRub / ASV_INSURANCE_LIMIT) * 100));
-            const color = b.color || '#2563eb';
-            const initial = (b.name || 'Б').trim().slice(0, 1).toUpperCase();
+  <div class="bank-rows-list">
+    ${items.map(({ bank: b, allCount, totalRub, asvLeft }) => {
+      const asvPct = Math.min(100, Math.round((totalRub / ASV_INSURANCE_LIMIT) * 100));
+      const color = b.color || '#2563eb';
+      const initial = (b.name || 'Б').trim().slice(0, 1).toUpperCase();
 
-            return `
-              <div class="bank-row" data-open-bank="${b.id}" style="--bank-accent:${esc(color)}">
-                <div class="bank-row-main">
-                  <div class="bank-avatar bank-avatar-sm" style="background:${esc(color)}">${esc(initial)}</div>
-                  <div class="bank-row-info">
-                    <strong>${esc(b.name)}</strong>
-                    <small>${allCount} ${allCount === 1 ? 'счёт' : allCount < 5 ? 'счёта' : 'счетов'}${b.comment ? ` · ${esc(b.comment)}` : ''}</small>
-                    <div class="progress" style="height:4px;margin-top:5px;max-width:160px">
-                      <span style="width:${asvPct}%;background:${asvLeft < 0 ? 'var(--red)' : asvPct > 85 ? 'var(--yellow)' : 'var(--green)'}"></span>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="bank-row-right">
-                  <div class="bank-row-money">
-                    <b>${mask(formatMoney(totalRub, 'RUB'))}</b>
-                    <span class="small ${asvLeft < 0 ? 'negative' : 'positive'}">
-                      ${asvLeft >= 0 ? `АСВ свободно: ${mask(formatMoney(asvLeft, 'RUB'))}` : `Превышение: +${mask(formatMoney(Math.abs(asvLeft), 'RUB'))}`}
-                    </span>
-                  </div>
-                  <div class="bank-row-actions">
-                    <button type="button" class="ghost" data-edit-bank="${b.id}" title="Изменить">✎</button>
-                    <button type="button" class="ghost danger" data-delete-bank="${b.id}" title="Удалить">✕</button>
-                  </div>
-                </div>
+      return `
+        <div class="bank-row" data-open-bank="${b.id}" style="--bank-accent:${esc(color)}">
+          <div class="bank-row-main">
+            <div class="bank-avatar bank-avatar-sm" style="background:${esc(color)}">${esc(initial)}</div>
+            <div class="bank-row-info">
+              <strong>${esc(b.name)}</strong>
+              <small class="${asvLeft < 0 ? 'negative' : 'positive'}">
+                ${asvLeft >= 0
+                  ? `Свободно АСВ: ${mask(formatMoney(asvLeft, 'RUB'))}`
+                  : `Превышение АСВ: +${mask(formatMoney(Math.abs(asvLeft), 'RUB'))}`}
+              </small>
+              <div class="progress" style="height:4px;margin-top:5px;max-width:160px">
+                <span style="width:${asvPct}%;background:${asvLeft < 0 ? 'var(--red)' : asvPct > 85 ? 'var(--yellow)' : 'var(--green)'}"></span>
               </div>
-            `;
-          }).join('')}
+            </div>
+          </div>
+
+          <div class="bank-row-right">
+            <div class="bank-row-money">
+              <b>${mask(formatMoney(totalRub, 'RUB'))}</b>
+              <span class="small muted">${allCount} ${allCount === 1 ? 'счёт' : allCount < 5 ? 'счёта' : 'счетов'}</span>
+            </div>
+            <div class="bank-row-actions">
+              <button type="button" class="ghost" data-edit-bank="${b.id}" title="Изменить">✎</button>
+              <button type="button" class="ghost danger" data-delete-bank="${b.id}" title="Удалить">✕</button>
+            </div>
+          </div>
         </div>
-      ` : `
+      `;
+    }).join('')}
+  </div>
+` : `
         <div class="bank-cards-grid">
           ${items.map(({ bank: b, allCount, totalRub, asvLeft }) => {
             const asvPct = Math.min(100, Math.round((totalRub / ASV_INSURANCE_LIMIT) * 100));
