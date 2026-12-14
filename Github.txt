@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 cd C:\Users\alexe\Desktop\deposits-tracker
 cd C:\Users\a.bashkin\Desktop\deposits-tracker
 
@@ -8,15 +7,4 @@ git push
 
 python -m http.server 8000
 
-=======
-cd C:\Users\alexe\Desktop\deposits-tracker
-cd C:\Users\a.bashkin\Desktop\deposits-tracker
-
-git add .
-git commit -m "Описание изменений"
-git push
-
-python -m http.server 8000
-
->>>>>>> ed7b04975f5548e3adba6dc3ddb9de0b1d08e663
 http://localhost:8000/
