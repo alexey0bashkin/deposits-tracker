@@ -159,6 +159,7 @@ function getProfileInfo() {
 function openProfileModal() {
   const profile = getProfileInfo();
   const palette = ['#2563eb', '#0ea5e9', '#10b981', '#8b5cf6', '#f59e0b', '#ef4444', '#ec4899', '#334155'];
+  const lastBackup = data?.settings?.lastBackupAt;
 
   openModal(
     'Профиль',
@@ -186,6 +187,23 @@ function openProfileModal() {
             `).join('')}
           </div>
           <input type="hidden" id="profile-color-input" name="color" value="${esc(profile.color)}">
+        </div>
+
+        <div class="wide" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border)">
+          <label style="margin-bottom:8px;display:block">Резервная копия данных</label>
+          <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+            <button type="button" id="profile-export-btn" style="justify-content:center">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              Экспорт JSON
+            </button>
+            <button type="button" id="profile-import-btn" style="justify-content:center">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              Импорт JSON
+            </button>
+          </div>
+          <div class="muted small" style="margin-top:6px">
+            ${lastBackup ? `Последний экспорт: ${esc(formatBackupDateTime(lastBackup))}` : 'Бэкап ещё не создавался'}
+          </div>
         </div>
       </div>
     `,
@@ -216,6 +234,41 @@ function openProfileModal() {
     };
   });
 
+  $('#profile-export-btn').onclick = () => {
+    exportAll();
+  };
+
+  $('#profile-import-btn').onclick = () => {
+    openModal(
+      'Импорт из JSON-бэкапа',
+      `
+        <p class="muted" style="margin:0 0 12px;line-height:1.45">Выберите способ загрузки данных из резервной копии:</p>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <button type="button" class="primary" id="profile-import-replace-btn" style="width:100%;justify-content:center">
+            Заменить текущие данные
+          </button>
+          <button type="button" id="profile-import-merge-btn" style="width:100%;justify-content:center">
+            Объединить с текущими
+          </button>
+        </div>
+      `,
+      'Закрыть'
+    );
+
+    $('#profile-import-replace-btn').onclick = () => {
+      closeModal(true);
+      importFile('replace');
+    };
+    $('#profile-import-merge-btn').onclick = () => {
+      closeModal(true);
+      importFile('merge');
+    };
+    $('#modal-form').onsubmit = e => {
+      e.preventDefault();
+      closeModal();
+    };
+  };
+
   $('#modal-form').onsubmit = e => {
     e.preventDefault();
     const form = new FormData(e.target);
@@ -229,7 +282,7 @@ function openProfileModal() {
       updatedAt: new Date().toISOString()
     };
 
-    save();
+    persist();
     closeModal();
     toast('Профиль сохранён');
   };

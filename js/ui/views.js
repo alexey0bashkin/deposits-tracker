@@ -282,11 +282,168 @@ export function dashboardView(ctx) {
   const last = data.settings.lastBackupAt;
   const days = last ? Math.floor((Date.now() - new Date(last)) / 86400000) : null;
 
+  const banksCardHTML = primaryAccounts.length ? `
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2>Распределение по банкам</h2>
+          <p>Лимит страхования АСВ 1 400 000 ₽ на один банк</p>
+        </div>
+      </div>
+      <div class="stacked-bar">
+        ${bankStats.map(b => {
+          const pct = primaryTotal > 0 ? (b.sum / primaryTotal) * 100 : 0;
+          return `<span style="width:${pct.toFixed(2)}%;background:${esc(b.color)}" title="${esc(b.name)}: ${pct.toFixed(1)}%"></span>`;
+        }).join('')}
+      </div>
+      <div class="legend-list" style="gap:10px">
+        ${bankStats.map(b => {
+          const pct = primaryTotal > 0 ? Math.round((b.sum / primaryTotal) * 100) : 0;
+          const isNamedBank = b.id !== 'none' && primaryCurrency === 'RUB';
+          const asvPct = Math.min(100, Math.round((b.sum / ASV_INSURANCE_LIMIT) * 100));
+          const asvLeft = ASV_INSURANCE_LIMIT - b.sum;
+          return `
+            <div class="bank-legend-item" ${b.id !== 'none' ? `data-open-bank="${esc(b.id)}"` : ''}>
+              <div class="legend-row">
+                <span class="color-dot" style="background:${esc(b.color)}"></span>
+                <span class="legend-name">${esc(b.name)}</span>
+                <span class="muted small">${pct}%</span>
+                <b>${mask(formatMoney(b.sum, primaryCurrency))}</b>
+              </div>
+              ${isNamedBank ? `
+                <div style="margin-top:6px;padding-left:21px">
+                  <div class="row-between small" style="margin-bottom:4px">
+                    <span class="muted">${asvLeft >= 0 ? 'До лимита АСВ 1,4 млн ₽' : 'Превышение лимита АСВ'}</span>
+                    <span class="${asvLeft < 0 ? 'negative' : 'muted'}">
+                      ${asvLeft >= 0 ? `осталось ${mask(formatMoney(asvLeft, 'RUB'))}` : `+${mask(formatMoney(Math.abs(asvLeft), 'RUB'))}`}
+                    </span>
+                  </div>
+                  <div class="progress" style="height:5px">
+                    <span style="width:${asvPct}%;background:${asvLeft < 0 ? 'var(--red)' : asvPct > 85 ? 'var(--yellow)' : 'var(--green)'}"></span>
+                  </div>
+                </div>
+              ` : ''}
+            </div>`;
+        }).join('')}
+      </div>
+    </div>
+  ` : '';
+
+  const activeAccountsCardHTML = `
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2>Активные вклады (${sortedByBiggest.length})</h2>
+          <p>Сумма вклада и прибыль к концу срока</p>
+        </div>
+        <button data-page="accounts" class="ghost">Все</button>
+      </div>
+      ${sortedByBiggest.length ? sortedByBiggest.slice(0, 6).map(a => {
+        const c = accountCalc(a);
+        const color = data.banks.find(b => b.id === a.bankId)?.color || 'var(--accent)';
+        return `
+          <div class="event" data-account="${a.id}" style="cursor:pointer">
+            <span class="event-dot" style="background:${esc(color)}"></span>
+            <div class="event-main">
+              <strong>${esc(a.name)}</strong>
+              <small>${esc(bankName(a.bankId))} · ${Number(a.rate || 0).toFixed(2)}%${a.endDate ? ` · до ${formatDate(a.endDate)}` : ''}</small>
+            </div>
+            <div class="event-right">
+              <b>${mask(formatMoney(c.principalBalance, a.currency))}</b>
+              <div class="positive small">+${mask(formatMoney(c.netProfit, a.currency))} к сроку</div>
+            </div>
+          </div>`;
+      }).join('') : `
+        <div class="empty">
+          <div class="emoji">▤</div>
+          <strong>Пока нет счетов</strong>
+          <span>Добавьте первый вклад или накопительный счёт</span>
+          <p><button class="primary" data-action="add-account">Добавить первый</button></p>
+        </div>
+      `}
+    </div>
+  `;
+
+  const eventsCardHTML = `
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2>Ближайшие события</h2>
+          <p>На следующие 30 дней</p>
+        </div>
+        <button data-page="calendar" class="ghost">Все</button>
+      </div>
+      ${events.length ? `
+        <div class="event-list">
+          ${events.slice(0, 6).map(e => {
+            const d = daysTo(e.date);
+            const badgeClass = d === 0 ? 'red' : d <= 7 ? 'yellow' : '';
+            return `
+              <div class="event" data-account="${e.account.id}" style="cursor:pointer">
+                <span class="event-dot"></span>
+                <div class="event-main">
+                  <strong>${esc(e.title)}</strong>
+                  <small>${esc(bankName(e.account.bankId))} · ${formatDate(e.date)}</small>
+                </div>
+                <span class="pill ${badgeClass}">${d === 0 ? 'Сегодня' : `${d} дн.`}</span>
+              </div>`;
+          }).join('')}
+        </div>
+      ` : `
+        <div class="empty">
+          <div class="emoji">◷</div>
+          <strong>Ближайших событий нет</strong>
+          <span>Укажите даты окончания или выплаты процентов в счетах</span>
+        </div>
+      `}
+    </div>
+  `;
+
+  const structureTaxCardHTML = primaryAccounts.length ? `
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2>Структура и налог (${currentYear})</h2>
+          <p>Лимит: 1 млн ₽ × ${cbrPeakRate}% (пик ЦБ) = ${formatMoney(taxLimit, 'RUB')}</p>
+        </div>
+      </div>
+      <div class="type-bars">
+        ${typeStats.map(t => {
+          const pct = primaryTotal > 0 ? Math.round((t.sum / primaryTotal) * 100) : 0;
+          return `
+            <div class="type-row">
+              <div class="row-between small">
+                <span><b>${t.label}</b> · ${pct}%</span>
+                <span>${mask(formatMoney(t.sum, primaryCurrency))}</span>
+              </div>
+              <div class="progress"><span style="width:${pct}%"></span></div>
+            </div>`;
+        }).join('')}
+      </div>
+      ${primaryCurrency === 'RUB' && taxLimit > 0 ? `
+        <div class="tax-box">
+          <div class="row-between small">
+            <span class="muted">Проценты за год / необлагаемый лимит</span>
+            <b>${mask(formatMoney(taxableInterest, 'RUB'))} / ${formatMoney(taxLimit, 'RUB')}</b>
+          </div>
+          <div class="progress" style="margin-top:7px">
+            <span style="width:${taxPct}%;background:${taxableInterest > taxLimit ? 'var(--red)' : taxPct > 75 ? 'var(--yellow)' : 'var(--green)'}"></span>
+          </div>
+          <div class="row-between small" style="margin-top:7px;margin-bottom:0">
+            ${taxableInterest > taxLimit
+              ? `<span class="negative">Налог 13% с превышения: ~${mask(formatMoney(estimatedTax, 'RUB'))}</span><span class="muted">уплата до 01.12.${currentYear + 1}</span>`
+              : `<span class="muted">До налога ещё: ${mask(formatMoney(taxRemaining, 'RUB'))}</span><span class="muted">ставка ≤ 1% не облагается</span>`}
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  ` : '';
+
   return `
     <div class="hero-wallet">
       <div class="hero-top">
         <div>
-          <div class="hero-label">Общий капитал (тело вкладов) · ${primaryCurrency}</div>
+          <div class="hero-label">Общий капитал (без процентов) · ${primaryCurrency}</div>
           <div class="hero-balance">${mask(formatMoney(primaryTotal, primaryCurrency))}</div>
         </div>
         <button type="button" class="hero-eye" data-action="toggle-hide" aria-label="${hideBalances ? 'Показать суммы' : 'Скрыть суммы'}" title="${hideBalances ? 'Показать суммы' : 'Скрыть суммы'}">
@@ -346,159 +503,14 @@ export function dashboardView(ctx) {
       </div>
     ` : ''}
 
-    ${primaryAccounts.length ? `
-      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))">
-        <div class="card">
-          <div class="section-head">
-            <div>
-              <h2>Распределение по банкам</h2>
-              <p>Лимит страхования АСВ 1 400 000 ₽ на один банк</p>
-            </div>
-          </div>
-          <div class="stacked-bar">
-            ${bankStats.map(b => {
-              const pct = primaryTotal > 0 ? (b.sum / primaryTotal) * 100 : 0;
-              return `<span style="width:${pct.toFixed(2)}%;background:${esc(b.color)}" title="${esc(b.name)}: ${pct.toFixed(1)}%"></span>`;
-            }).join('')}
-          </div>
-          <div class="legend-list" style="gap:10px">
-            ${bankStats.map(b => {
-              const pct = primaryTotal > 0 ? Math.round((b.sum / primaryTotal) * 100) : 0;
-              const isNamedBank = b.id !== 'none' && primaryCurrency === 'RUB';
-              const asvPct = Math.min(100, Math.round((b.sum / ASV_INSURANCE_LIMIT) * 100));
-              const asvLeft = ASV_INSURANCE_LIMIT - b.sum;
-              return `
-                <div class="bank-legend-item" ${b.id !== 'none' ? `data-open-bank="${esc(b.id)}"` : ''}>
-                  <div class="legend-row">
-                    <span class="color-dot" style="background:${esc(b.color)}"></span>
-                    <span class="legend-name">${esc(b.name)}</span>
-                    <span class="muted small">${pct}%</span>
-                    <b>${mask(formatMoney(b.sum, primaryCurrency))}</b>
-                  </div>
-                  ${isNamedBank ? `
-                    <div style="margin-top:6px;padding-left:21px">
-                      <div class="row-between small" style="margin-bottom:4px">
-                        <span class="muted">${asvLeft >= 0 ? 'До лимита АСВ 1,4 млн ₽' : 'Превышение лимита АСВ'}</span>
-                        <span class="${asvLeft < 0 ? 'negative' : 'muted'}">
-                          ${asvLeft >= 0 ? `осталось ${mask(formatMoney(asvLeft, 'RUB'))}` : `+${mask(formatMoney(Math.abs(asvLeft), 'RUB'))}`}
-                        </span>
-                      </div>
-                      <div class="progress" style="height:5px">
-                        <span style="width:${asvPct}%;background:${asvLeft < 0 ? 'var(--red)' : asvPct > 85 ? 'var(--yellow)' : 'var(--green)'}"></span>
-                      </div>
-                    </div>
-                  ` : ''}
-                </div>`;
-            }).join('')}
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="section-head">
-            <div>
-              <h2>Структура и налог (${currentYear})</h2>
-              <p>Лимит: 1 млн ₽ × ${cbrPeakRate}% (пик ЦБ) = ${formatMoney(taxLimit, 'RUB')}</p>
-            </div>
-          </div>
-          <div class="type-bars">
-            ${typeStats.map(t => {
-              const pct = primaryTotal > 0 ? Math.round((t.sum / primaryTotal) * 100) : 0;
-              return `
-                <div class="type-row">
-                  <div class="row-between small">
-                    <span><b>${t.label}</b> · ${pct}%</span>
-                    <span>${mask(formatMoney(t.sum, primaryCurrency))}</span>
-                  </div>
-                  <div class="progress"><span style="width:${pct}%"></span></div>
-                </div>`;
-            }).join('')}
-          </div>
-          ${primaryCurrency === 'RUB' && taxLimit > 0 ? `
-            <div class="tax-box">
-              <div class="row-between small">
-                <span class="muted">Проценты за год / необлагаемый лимит</span>
-                <b>${mask(formatMoney(taxableInterest, 'RUB'))} / ${formatMoney(taxLimit, 'RUB')}</b>
-              </div>
-              <div class="progress" style="margin-top:7px">
-                <span style="width:${taxPct}%;background:${taxableInterest > taxLimit ? 'var(--red)' : taxPct > 75 ? 'var(--yellow)' : 'var(--green)'}"></span>
-              </div>
-              <div class="row-between small" style="margin-top:7px;margin-bottom:0">
-                ${taxableInterest > taxLimit
-                  ? `<span class="negative">Налог 13% с превышения: ~${mask(formatMoney(estimatedTax, 'RUB'))}</span><span class="muted">уплата до 01.12.${currentYear + 1}</span>`
-                  : `<span class="muted">До налога ещё: ${mask(formatMoney(taxRemaining, 'RUB'))}</span><span class="muted">ставка ≤ 1% не облагается</span>`}
-              </div>
-            </div>
-          ` : ''}
-        </div>
-      </div>
-    ` : ''}
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))">
+      ${banksCardHTML}
+      ${activeAccountsCardHTML}
+    </div>
 
     <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))">
-      <div class="card">
-        <div class="section-head">
-          <div>
-            <h2>Ближайшие события</h2>
-            <p>На следующие 30 дней</p>
-          </div>
-          <button data-page="calendar" class="ghost">Все</button>
-        </div>
-        ${events.length ? `
-          <div class="event-list">
-            ${events.slice(0, 6).map(e => {
-              const d = daysTo(e.date);
-              const badgeClass = d === 0 ? 'red' : d <= 7 ? 'yellow' : '';
-              return `
-                <div class="event" data-account="${e.account.id}" style="cursor:pointer">
-                  <span class="event-dot"></span>
-                  <div class="event-main">
-                    <strong>${esc(e.title)}</strong>
-                    <small>${esc(bankName(e.account.bankId))} · ${formatDate(e.date)}</small>
-                  </div>
-                  <span class="pill ${badgeClass}">${d === 0 ? 'Сегодня' : `${d} дн.`}</span>
-                </div>`;
-            }).join('')}
-          </div>
-        ` : `
-          <div class="empty">
-            <div class="emoji">◷</div>
-            <strong>Ближайших событий нет</strong>
-            <span>Укажите даты окончания или выплаты процентов в счетах</span>
-          </div>
-        `}
-      </div>
-
-      <div class="card">
-        <div class="section-head">
-          <div>
-            <h2>Активные вклады (${sortedByBiggest.length})</h2>
-            <p>Сумма вклада и прибыль к концу срока</p>
-          </div>
-          <button data-page="accounts" class="ghost">Все</button>
-        </div>
-        ${sortedByBiggest.length ? sortedByBiggest.slice(0, 6).map(a => {
-          const c = accountCalc(a);
-          const color = data.banks.find(b => b.id === a.bankId)?.color || 'var(--accent)';
-          return `
-            <div class="event" data-account="${a.id}" style="cursor:pointer">
-              <span class="event-dot" style="background:${esc(color)}"></span>
-              <div class="event-main">
-                <strong>${esc(a.name)}</strong>
-                <small>${esc(bankName(a.bankId))} · ${Number(a.rate || 0).toFixed(2)}%${a.endDate ? ` · до ${formatDate(a.endDate)}` : ''}</small>
-              </div>
-              <div class="event-right">
-                <b>${mask(formatMoney(c.principalBalance, a.currency))}</b>
-                <div class="positive small">+${mask(formatMoney(c.netProfit, a.currency))} к сроку</div>
-              </div>
-            </div>`;
-        }).join('') : `
-          <div class="empty">
-            <div class="emoji">▤</div>
-            <strong>Пока нет счетов</strong>
-            <span>Добавьте первый вклад или накопительный счёт</span>
-            <p><button class="primary" data-action="add-account">Добавить первый</button></p>
-          </div>
-        `}
-      </div>
+      ${eventsCardHTML}
+      ${structureTaxCardHTML}
     </div>`;
 }
 
@@ -1051,8 +1063,8 @@ export function settingsView(ctx) {
       </div>
       <div class="toolbar">
         <button type="button" class="primary" data-action="export">Экспорт JSON</button>
-        <button type="button" data-action="import-replace">Импорт · заменить</button>
-        <button type="button" data-action="import-merge">Импорт · объединить</button>
+        <button type="button" class="import-replace" data-action="import-replace">Импорт · заменить</button>
+        <button type="button" class="import-merge" data-action="import-merge">Импорт · объединить</button>
         <button type="button" data-action="export-csv">Экспорт CSV</button>
       </div>
       <p class="footer-note">
