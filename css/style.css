@@ -2248,6 +2248,25 @@ button.cal-cell.has-events:hover {
    Адаптация: Мобильные устройства (<= 720px)
    ========================================================= */
 @media (max-width: 720px) {
+  .section-head {
+    flex-direction: row;
+    align-items: flex-start;
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .section-head > div:first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .section-head .link-pill,
+  .section-head button,
+  .section-head > a {
+    flex: 0 0 auto;
+    margin-left: auto;
+  }
+
   /* Запрет авто-зума iOS Safari при фокусе на полях */
   input,
   select,
