@@ -1,4 +1,4 @@
-import { formatMoney, formatDate } from '../core/calculations.js';
+import { formatMoney, formatDate, ASV_INSURANCE_LIMIT } from '../core/calculations.js';
 import {
   $, $$, uid, today, esc, safeUrl, toast, TYPE_NAMES,
   formatNormalizedDisplay, parseNormalizedNumber, normalizeRateString,
@@ -502,6 +502,10 @@ export function createModalController(ctx) {
     const rubActive = bankAccs.filter(a => a.status === 'active' && a.currency === 'RUB');
     const rubTotal = rubActive.reduce((s, a) => s + accountCalc(a).principalBalance, 0);
 
+    const asvLeft = ASV_INSURANCE_LIMIT - rubTotal;
+    const asvPct = Math.min(100, Math.round((rubTotal / ASV_INSURANCE_LIMIT) * 100));
+    const asvColor = asvLeft < 0 ? 'var(--red)' : asvPct > 85 ? 'var(--yellow)' : 'var(--green)';
+
     ctx.openModal(
       esc(b.name),
       `
@@ -513,6 +517,24 @@ export function createModalController(ctx) {
           <div class="detail-box">
             <small>Активно в ₽</small>
             <strong>${mask(formatMoney(rubTotal, 'RUB'))}</strong>
+          </div>
+        </div>
+
+        <div class="bank-card-asv" style="margin-bottom:14px">
+          <div class="row-between">
+            <span class="muted small">Лимит АСВ 1,4 млн ₽</span>
+            <b style="font-size:15px">${mask(formatMoney(ASV_INSURANCE_LIMIT, 'RUB'))}</b>
+          </div>
+          <div class="progress" style="height:7px;margin:8px 0">
+            <span style="width:${asvPct}%;background:${asvColor}"></span>
+          </div>
+          <div class="row-between small" style="margin-bottom:0">
+            <span class="muted">${asvLeft >= 0 ? 'Свободно по АСВ' : 'Превышение лимита АСВ'}</span>
+            <span class="${asvLeft < 0 ? 'negative' : 'positive'}">
+              ${asvLeft >= 0
+                ? mask(formatMoney(asvLeft, 'RUB'))
+                : `+${mask(formatMoney(Math.abs(asvLeft), 'RUB'))}`}
+            </span>
           </div>
         </div>
 
