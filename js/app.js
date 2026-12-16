@@ -142,8 +142,11 @@ let data = null,
   isAuthenticating = false,
   isSigningOut = false,
   isPullingCloud = false,
+  isSyncingCloud = false,
+  lastLocalSaveAt = 0,
   lockKeyHandler = null;
 
+let vaultWritePromise = Promise.resolve();
 let cloudSyncPromise = Promise.resolve();
 
 function normalizeStateData(raw) {
@@ -169,19 +172,46 @@ function normalizeStateData(raw) {
   return base;
 }
 
+function writeVaultQueued(snapshot, pin) {
+  if (!snapshot || !pin) return Promise.resolve();
+  vaultWritePromise = vaultWritePromise
+    .catch(() => {})
+    .then(async () => {
+      const encrypted = await encryptData(snapshot, pin);
+      await writeVault(encrypted);
+    })
+    .catch(e => toast(e.message || 'Ошибка сохранения локального хранилища'));
+  return vaultWritePromise;
+}
+
 function syncCloudNow() {
   if (!data || !cloudUser) return Promise.resolve();
   const snapshot = structuredClone(data);
   cloudSyncPromise = cloudSyncPromise
     .catch(() => {})
-    .then(() => pushCloudData(supabase, snapshot))
+    .then(async () => {
+      isSyncingCloud = true;
+      try {
+        await pushCloudData(supabase, snapshot);
+      } finally {
+        isSyncingCloud = false;
+      }
+    })
     .catch(err => toast(err.message || 'Ошибка синхронизации с облаком'));
   return cloudSyncPromise;
 }
 
+async function flushPendingPersistence(timeoutMs = 1500) {
+  await Promise.race([
+    Promise.all([vaultWritePromise, cloudSyncPromise]),
+    new Promise(resolve => setTimeout(resolve, timeoutMs))
+  ]);
+}
+
 async function pullCloudChanges(silent = true) {
-  if (!data || !cloudUser || isPullingCloud || isAuthenticating || isSigningOut) return false;
+  if (!data || !cloudUser || isPullingCloud || isSyncingCloud || isAuthenticating || isSigningOut) return false;
   if (modalStack.length > 0) return false;
+  if (Date.now() - lastLocalSaveAt < 5000) return false;
 
   isPullingCloud = true;
   try {
@@ -199,9 +229,7 @@ async function pullCloudChanges(silent = true) {
         data.settings.updatedAt = afterIso || beforeIso || new Date().toISOString();
       }
       if (password) {
-        try {
-          await writeVault(await encryptData(data, password));
-        } catch {}
+        await writeVaultQueued(structuredClone(data), password);
       }
       render();
       if (!silent) toast('Данные обновлены из облака');
@@ -220,8 +248,9 @@ function save() {
   if (!data) return;
   data = normalizeStateData(data);
   data.settings.updatedAt = new Date().toISOString();
+  lastLocalSaveAt = Date.now();
   if (password) {
-    encryptData(data, password).then(writeVault).catch(e => toast(e.message));
+    writeVaultQueued(structuredClone(data), password);
   }
   syncCloudNow();
 }
@@ -264,10 +293,7 @@ async function handleCloudSignOut() {
   isSigningOut = true;
   try {
     if (data && cloudUser) {
-      await Promise.race([
-        syncCloudNow(),
-        new Promise(resolve => setTimeout(resolve, 1200))
-      ]);
+      await flushPendingPersistence(1500);
     }
     await signOutCloud(supabase);
     cloudUser = null;
@@ -468,9 +494,7 @@ async function afterAuthenticated(initialName = '') {
   }
 
   if (password) {
-    try {
-      await writeVault(await encryptData(data, password));
-    } catch {}
+    await writeVaultQueued(structuredClone(data), password);
   }
 
   await pushCloudData(supabase, data);
@@ -589,7 +613,7 @@ function openProfileModal() {
         data = normalizeStateData(merged);
         data.settings.updatedAt = new Date().toISOString();
         if (password) {
-          await writeVault(await encryptData(data, password));
+          await writeVaultQueued(structuredClone(data), password);
         }
       }
       await syncCloudNow();
@@ -931,7 +955,6 @@ function render() {
   const ctx = getContext();
 
   const navPageForActive = page === 'person' ? 'people' : page;
-  const activeIdx = Math.max(0, navItems.findIndex(([id]) => id === navPageForActive));
 
   const sidebarNavHTML = navItems
     .map(([id, icon, label]) => `
@@ -1077,7 +1100,7 @@ function bindMobileNavSlider() {
     setIndicatorPosition(e.clientX, idx);
   });
 
-  const finishDrag = e => {
+  const finishDrag = () => {
     if (!dragging) return;
     dragging = false;
     pill.classList.remove('is-dragging');
@@ -1496,8 +1519,9 @@ function action(act, id, el = null) {
           const fresh = normalizeStateData(blankData());
           fresh.onboarded = true;
           data = fresh;
+          lastLocalSaveAt = Date.now();
           if (password) {
-            try { await writeVault(await encryptData(data, password)); } catch {}
+            await writeVaultQueued(structuredClone(data), password);
           }
           await syncCloudNow();
           render();
@@ -1740,7 +1764,7 @@ function changePassword() {
     password = nextP;
     setSessionPin(nextP);
     localStorage.setItem('dt_pin_len', String(nextP.length));
-    writeVault(await encryptData(data, password));
+    await writeVaultQueued(structuredClone(data), password);
     if (hasBiometrics()) {
       isAuthenticating = true;
       try {
@@ -1941,10 +1965,7 @@ function installSwipeRefresh() {
       );
       if (navigator.vibrate) navigator.vibrate(15);
       save();
-      await Promise.race([
-        syncCloudNow(),
-        new Promise(resolve => setTimeout(resolve, 1500))
-      ]);
+      await flushPendingPersistence(1500);
       location.reload();
     } else {
       resetBadge();
