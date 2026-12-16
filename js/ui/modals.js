@@ -35,7 +35,7 @@ export function createModalController(ctx) {
   }
 
   function openPersonForm(id, onSaved = null) {
-    const { data, save, closeModal } = ctx;
+    const { data, closeModal } = ctx;
     const owners = ensureOwners(data);
     const p = owners.find(x => x.id === id) || {};
     const palette = ['#2563eb', '#0ea5e9', '#10b981', '#8b5cf6', '#f59e0b', '#ef4444', '#ec4899', '#334155'];
@@ -72,7 +72,7 @@ export function createModalController(ctx) {
       };
     });
 
-    $('#modal-form').onsubmit = e => {
+    $('#modal-form').onsubmit = async e => {
       e.preventDefault();
       const f = new FormData(e.target);
       const name = String(f.get('name') || '').trim();
@@ -92,11 +92,10 @@ export function createModalController(ctx) {
         savedPerson = { id: uid(), ...payload, createdAt: now };
         data.owners.push(savedPerson);
       }
-      save();
       closeModal();
+      await (ctx.persist ? ctx.persist() : ctx.save());
       toast(id ? 'Данные человека обновлены' : 'Человек добавлен');
       if (typeof onSaved === 'function') onSaved(savedPerson);
-      else ctx.render?.();
     };
   }
 
@@ -153,7 +152,7 @@ export function createModalController(ctx) {
   }
 
   function openBankForm(id) {
-    const { data, save, closeModal } = ctx;
+    const { data, closeModal } = ctx;
     const b = data.banks.find(x => x.id === id) || {};
     ctx.openModal(
       id ? 'Редактировать банк' : 'Новый банк',
@@ -164,7 +163,7 @@ export function createModalController(ctx) {
         <label class="wide">Комментарий<textarea name="comment">${esc(b.comment || '')}</textarea></label>
       </div>`
     );
-    $('#modal-form').onsubmit = e => {
+    $('#modal-form').onsubmit = async e => {
       e.preventDefault();
       const f = new FormData(e.target),
         now = new Date().toISOString(),
@@ -180,14 +179,14 @@ export function createModalController(ctx) {
       };
       if (id) Object.assign(b, payload);
       else data.banks.push({ id: uid(), ...payload, createdAt: now });
-      save();
       closeModal();
+      await (ctx.persist ? ctx.persist() : ctx.save());
       toast('Банк сохранён');
     };
   }
 
   function openAccountForm(id, presetBankId = '', presetOwnerId = '') {
-    const { data, save, log, closeModal, accountCalc, generateAccountMeta, markCalendarOutdated, ownerName } = ctx;
+    const { data, log, closeModal, accountCalc, generateAccountMeta, markCalendarOutdated, ownerName } = ctx;
     const owners = ensureOwners(data);
     const a = data.accounts.find(x => x.id === id) || {};
     const edit = !!id;
@@ -366,7 +365,7 @@ export function createModalController(ctx) {
       };
     });
 
-    formEl.onsubmit = e => {
+    formEl.onsubmit = async e => {
       e.preventDefault();
       const f = new FormData(e.target),
         start = f.get('startDate'),
@@ -375,7 +374,8 @@ export function createModalController(ctx) {
         amount = parseNormalizedNumber(f.get('initialAmount')),
         rawUrl = f.get('url').trim(),
         url = safeUrl(rawUrl),
-        ownerId = String(f.get('ownerId') || ownerSelect.value || owners[0]?.id || 'default_owner');
+        selectedOwner = formEl.querySelector('[name="ownerId"]')?.value || f.get('ownerId'),
+        ownerId = String(selectedOwner || owners[0]?.id || 'default_owner');
 
       if (!f.get('currency')) return toast('Выберите валюту');
       if (rawUrl && !url) return toast('Введите корректную ссылку');
@@ -408,24 +408,25 @@ export function createModalController(ctx) {
           createdAt: a.createdAt || now,
           updatedAt: now
         };
+
       if (edit) {
         const ix = data.accounts.findIndex(x => x.id === id);
-        data.accounts[ix] = obj;
+        if (ix >= 0) data.accounts[ix] = obj;
         log(id, 'edit', before, accountCalc(obj).principalBalance, `Изменены параметры счёта (${ownerName(ownerId)})`);
         markCalendarOutdated(id);
       } else {
         data.accounts.push(obj);
         log(obj.id, 'create', 0, obj.initialAmount, `Создан счёт (${ownerName(ownerId)})`);
       }
-      save();
+
       closeModal();
+      await (ctx.persist ? ctx.persist() : ctx.save());
       toast('Счёт сохранён');
-      ctx.render?.();
     };
   }
 
   function openTransactionForm(id, type) {
-    const { data, save, log, closeModal, accountCalc, markCalendarOutdated } = ctx;
+    const { data, log, closeModal, accountCalc, markCalendarOutdated } = ctx;
     const a = data.accounts.find(x => x.id === id);
     if (!a) return;
     const labels = { deposit: 'Пополнение', withdraw: 'Снятие', adjustment: 'Корректировка остатка', rate: 'Изменить ставку' };
@@ -443,7 +444,7 @@ export function createModalController(ctx) {
         : formatNormalizedDisplay(txAmountInput.value);
     });
 
-    $('#modal-form').onsubmit = e => {
+    $('#modal-form').onsubmit = async e => {
       e.preventDefault();
       const f = new FormData(e.target),
         date = f.get('date'),
@@ -473,10 +474,9 @@ export function createModalController(ctx) {
       }
       a.updatedAt = new Date().toISOString();
       markCalendarOutdated(id);
-      save();
       closeModal();
+      await (ctx.persist ? ctx.persist() : ctx.save());
       toast('Операция сохранена');
-      ctx.render?.();
     };
   }
 
