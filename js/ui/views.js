@@ -1006,7 +1006,7 @@ export function historyView(ctx) {
       <div class="section-head">
         <div>
           <h2>Журнал операций</h2>
-          <p>${filtered.length} ${filtered.length === 1 ? 'запись' : filtered.length < 5 ? 'записи' : 'записей'} · нажмите на запись для подробностей</p>
+          <p>${filtered.length} ${filtered.length === 1 ? 'запись' : filtered.length < 5 ? 'записи' : 'записей'} · нажмите на запись для просмотра</p>
         </div>
         <button data-action="export-csv">Экспорт CSV</button>
       </div>
@@ -1044,9 +1044,6 @@ export function historyView(ctx) {
                 <div class="acc-row-money" style="text-align:right">
                   <b>${valueText || '—'}</b>
                 </div>
-                ${renderRowActionsHTML([
-                  { label: 'Удалить', icon: '✕', cls: 'danger', title: 'Удалить запись из истории', attrs: `data-delete-history="${esc(h.id)}"` }
-                ])}
               </div>
             </div>
           `).join('')}
@@ -1068,11 +1065,6 @@ export function historyView(ctx) {
                 <div class="acc-card-sum">${valueText || '—'}</div>
               </div>
               ${h.comment ? `<div class="acc-card-term" style="word-break:break-word">${esc(h.comment)}</div>` : ''}
-              <div style="margin-top:auto">
-                ${renderCardActionsHTML([
-                  { label: 'Удалить', cls: 'danger', attrs: `data-delete-history="${esc(h.id)}"` }
-                ])}
-              </div>
             </article>
           `).join('')}
         </div>
