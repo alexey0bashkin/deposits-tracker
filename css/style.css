@@ -143,7 +143,7 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 8px;
   transition:
     transform 0.18s var(--spring),
     background-color 0.18s ease,
@@ -355,7 +355,7 @@ a {
 
 .nav {
   display: grid;
-  gap: 4px;
+  gap: 5px;
 }
 
 .nav button {
@@ -731,7 +731,7 @@ a {
   border-radius: 13px;
   background: var(--surface2);
   border: 1px solid var(--border);
-  gap: 2px;
+  gap: 3px;
   flex-shrink: 0;
   justify-self: end;
 }
@@ -921,7 +921,7 @@ a {
   border-radius: var(--radius-md);
   display: flex;
   justify-content: space-between;
-  gap: 12px;
+  gap: 14px;
   align-items: center;
   font-size: 14px;
   box-shadow: var(--shadow);
@@ -974,7 +974,7 @@ a {
 .rate-picker-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 8px;
+  gap: 10px;
   align-items: center;
   margin-top: 6px;
   width: 100%;
@@ -1179,10 +1179,17 @@ a {
 .modal-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 12px;
   margin-top: auto;
-  padding-top: 20px;
+  padding-top: 22px;
   flex-wrap: wrap;
+}
+
+.account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
 }
 
 .detail-grid {
@@ -1533,7 +1540,7 @@ a {
 .cal-nav-btns {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .cal-nav-btn {
@@ -1810,7 +1817,7 @@ button.cal-cell.has-events:hover {
 .hero-metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
   margin-top: 20px;
   padding-top: 16px;
   border-top: 1px solid rgba(255, 255, 255, 0.16);
@@ -1840,7 +1847,7 @@ button.cal-cell.has-events:hover {
 .hero-actions {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
   margin-top: 20px;
   position: relative;
   z-index: 1;
@@ -1853,7 +1860,7 @@ button.cal-cell.has-events:hover {
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border-radius: 16px;
-  padding: 11px 6px;
+  padding: 11px 8px;
   flex-direction: column;
   gap: 6px;
   font-size: 12px;
@@ -1912,7 +1919,7 @@ button.cal-cell.has-events:hover {
 .hero-owners-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .hero-owner-chip {
@@ -2213,24 +2220,24 @@ button.cal-cell.has-events:hover {
 .acc-card-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px;
   margin-top: 2px;
 }
 
 .acc-card-actions {
   display: flex;
-  gap: 8px;
-  margin-top: 10px;
-  padding-top: 10px;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
   flex-wrap: wrap;
 }
 
 .acc-card-actions button {
-  flex: 1 1 0;
-  min-width: 92px;
-  min-height: 36px;
-  padding: 6px 10px;
+  flex: 1 1 118px;
+  min-width: 110px;
+  min-height: 38px;
+  padding: 7px 12px;
   border-radius: 11px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -2354,28 +2361,46 @@ button.cal-cell.has-events:hover {
 
 .bank-card-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .bank-card-actions button {
   background: var(--surface);
+  border: 1px solid var(--border);
+  min-height: 38px;
+  padding: 7px 12px;
+  border-radius: 11px;
+  font-size: 12.5px;
 }
 
 .bank-card-actions button:hover {
   background: var(--surface3);
+  border-color: var(--border-strong);
+}
+
+.bank-card-actions button.danger {
+  background: color-mix(in srgb, var(--red) 10%, var(--surface));
+  border-color: color-mix(in srgb, var(--red) 22%, transparent);
+  color: var(--red);
+}
+
+.bank-card-actions button.danger:hover {
+  background: color-mix(in srgb, var(--red) 18%, var(--surface));
 }
 
 .bank-card-actions button:only-child {
   grid-column: 1 / -1;
 }
 
-/* Компактные списки */
+/* =========================================================
+   Компактные списки и единое выравнивание кнопок действий
+   ========================================================= */
 .acc-rows-list,
 .bank-rows-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .acc-row,
@@ -2383,8 +2408,8 @@ button.cal-cell.has-events:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
+  gap: 14px;
+  padding: 12px 15px;
   border-radius: 15px;
   background: var(--surface2);
   border: 1px solid var(--border);
@@ -2399,7 +2424,7 @@ button.cal-cell.has-events:hover {
 }
 
 .bank-row {
-  align-items: flex-start;
+  align-items: center;
 }
 
 .acc-row:hover,
@@ -2474,8 +2499,16 @@ button.cal-cell.has-events:hover {
 .bank-row-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: flex-end;
+  gap: 14px;
   flex-shrink: 0;
+  margin-left: auto;
+  text-align: right;
+}
+
+.acc-row-money,
+.bank-row-money {
+  min-width: 112px;
   text-align: right;
 }
 
@@ -2495,9 +2528,10 @@ button.cal-cell.has-events:hover {
 }
 
 .acc-row-ics {
-  min-height: 30px;
-  padding: 4px 10px;
+  min-height: 32px;
+  padding: 5px 10px;
   font-size: 12px;
+  border-radius: 10px;
 }
 
 .bank-avatar-sm {
@@ -2516,20 +2550,28 @@ button.cal-cell.has-events:hover {
   user-select: none;
 }
 
+/* Ровная колонка/группа кнопок редактирования и удаления в списке */
 .bank-row-actions {
-  display: flex;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 36px;
   align-items: center;
-  gap: 5px;
+  justify-content: end;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .bank-row-actions button {
-  min-height: 32px;
-  width: 32px;
+  min-height: 36px;
+  min-width: 36px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border-radius: 10px;
   background: var(--surface);
   border: 1px solid var(--border);
-  font-size: 13px;
+  font-size: 13.5px;
+  line-height: 1;
 }
 
 .bank-row-actions button:hover {
@@ -2541,6 +2583,10 @@ button.cal-cell.has-events:hover {
   background: color-mix(in srgb, var(--red) 10%, var(--surface));
   border-color: color-mix(in srgb, var(--red) 22%, transparent);
   color: var(--red);
+}
+
+.bank-row-actions button.danger:hover {
+  background: color-mix(in srgb, var(--red) 18%, var(--surface));
 }
 
 /* =========================================================
@@ -2721,7 +2767,7 @@ button.cal-cell.has-events:hover {
 .alarm-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
   margin-top: 6px;
 }
 
@@ -2790,7 +2836,7 @@ button.cal-cell.has-events:hover {
 .profile-colors {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
 }
 
 .profile-color-dot {
@@ -2886,7 +2932,7 @@ button.cal-cell.has-events:hover {
     flex-direction: row;
     align-items: flex-start;
     flex-wrap: nowrap;
-    gap: 8px;
+    gap: 10px;
   }
 
   .section-head > div:first-child {
@@ -2976,7 +3022,7 @@ button.cal-cell.has-events:hover {
   }
 
   .hero-actions {
-    gap: 6px;
+    gap: 8px;
   }
 
   .hero-actions button {
@@ -3127,6 +3173,19 @@ button.cal-cell.has-events:hover {
     grid-template-columns: 1fr;
   }
 
+  .acc-card-actions {
+    gap: 8px;
+  }
+
+  .acc-card-actions button {
+    flex: 1 1 calc(50% - 4px);
+    min-width: 0;
+  }
+
+  .bank-card-actions {
+    gap: 8px;
+  }
+
   /* Нижняя шторка на телефоне */
   .modal-backdrop {
     padding: 0;
@@ -3178,6 +3237,7 @@ button.cal-cell.has-events:hover {
   .modal-actions {
     display: grid;
     grid-template-columns: 1fr 1fr;
+    gap: 10px;
   }
 
   /* Поиск + кнопки вида в первой строке, фильтры/сортировка ниже */
@@ -3228,10 +3288,33 @@ button.cal-cell.has-events:hover {
     max-width: 100%;
   }
 
+  /* Выравнивание строк и кнопок в мобильном списке */
   .acc-row,
   .bank-row {
     gap: 10px;
     padding: 12px;
+  }
+
+  .acc-row-right,
+  .bank-row-right {
+    gap: 10px;
+  }
+
+  .acc-row-money,
+  .bank-row-money {
+    min-width: auto;
+  }
+
+  .bank-row-actions {
+    grid-auto-columns: 34px;
+    gap: 6px;
+  }
+
+  .bank-row-actions button {
+    min-height: 34px;
+    min-width: 34px;
+    width: 34px;
+    height: 34px;
   }
 
   .acc-row-title-line strong,
@@ -3305,7 +3388,7 @@ button.cal-cell.has-events:hover {
   }
 
   .hero-actions {
-    gap: 5px;
+    gap: 6px;
   }
 
   .hero-actions button {
