@@ -249,12 +249,12 @@ export function accountRowItem(a, ctx, calendarEvent = null, { showActions = tru
 
   return `
     <div class="acc-row" data-account="${a.id}" style="--bank-accent:${esc(bankColor)};min-width:0;flex-wrap:wrap;gap:10px">
-      <div class="acc-row-main" style="min-width:0;flex:1 1 220px">
+      <div class="acc-row-main" style="min-width:0;flex:1 1 240px">
         <span class="color-dot" style="background:${esc(bankColor)};flex:none"></span>
-        <div class="acc-row-info" style="min-width:0">
-          <div class="acc-row-title-line" style="flex-wrap:wrap;gap:6px">
-            <strong style="word-break:break-word">${esc(a.name)}</strong>
-            <span class="pill ${badge.cls}">${badge.text}</span>
+        <div class="acc-row-info" style="min-width:0;flex:1">
+          <div class="acc-row-title-line" style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0">
+            <strong style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.name)}</strong>
+            <span class="pill ${badge.cls}" style="flex:none">${badge.text}</span>
           </div>
           <small style="display:block;word-break:break-word">${esc(bankName(a.bankId))} · ${esc(ownerName(a.ownerId))} · ${Number(a.rate || 0).toFixed(2)}% · ${dateInfo}</small>
         </div>
