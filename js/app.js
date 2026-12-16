@@ -17,7 +17,7 @@ import {
   hasBiometrics, enableBiometrics, disableBiometrics, unlockWithBiometrics
 } from './core/security.js';
 import {
-  calculateAccount, formatMoney, formatDate, getAnnualTaxLimit
+  calculateAccount, formatMoney, getAnnualTaxLimit
 } from './core/calculations.js';
 import { makeBackup, validateBackup, mergeData, downloadJSON } from './core/backup.js';
 import { makeICS, downloadICS } from './core/calendar.js';
@@ -280,6 +280,7 @@ function persist() {
   render();
   return save();
 }
+
 function log(accountId, type, before, after, comment = '') {
   data.history.unshift({
     id: uid(),
@@ -292,11 +293,6 @@ function log(accountId, type, before, after, comment = '') {
     snapshot: structuredClone(data.accounts.find(a => a.id === accountId) || {}),
     createdAt: new Date().toISOString()
   });
-}
-
-function persist() {
-  save();
-  render();
 }
 
 function getProfileInfo() {
@@ -689,7 +685,7 @@ function openProfileModal() {
     };
   };
 
-  $('#modal-form').onsubmit = e => {
+  $('#modal-form').onsubmit = async e => {
     e.preventDefault();
     const form = new FormData(e.target);
     const name = String(form.get('name') || '').trim();
@@ -702,8 +698,8 @@ function openProfileModal() {
       updatedAt: new Date().toISOString()
     };
 
-    persist();
     closeModal();
+    await persist();
     toast('Профиль сохранён и синхронизирован');
   };
 }
@@ -935,6 +931,7 @@ const modals = createModalController({
   get supabase() { return supabase; },
   get hideBalances() { return hideBalances; },
   save,
+  persist,
   log,
   render,
   bankName,
@@ -1208,9 +1205,9 @@ function wire() {
       message: `Банк «${bankObj.name}» будет удалён из списка.`,
       confirmLabel: 'Удалить',
       danger: true,
-      onConfirm: () => {
+      onConfirm: async () => {
         data.banks = data.banks.filter(x => x.id !== id);
-        persist();
+        await persist();
         toast('Банк удалён');
       }
     });
@@ -1288,7 +1285,7 @@ function wire() {
   }
 }
 
-function exportAll() {
+async function exportAll() {
   const now = new Date();
   const pad = n => String(n).padStart(2, '0');
   const datePart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
@@ -1313,7 +1310,7 @@ function exportAll() {
     device: navigator.userAgent.slice(0, 80),
     recordCount: (data.owners || []).length + data.banks.length + data.accounts.length + data.transactions.length + data.history.length
   });
-  save();
+  await save();
   toast('Резервная копия подготовлена');
 }
 
@@ -1337,9 +1334,9 @@ function importFile(mode) {
         details: renderBackupMetaCardHTML(meta),
         confirmLabel: isReplace ? 'Заменить' : 'Объединить',
         danger: isReplace,
-        onConfirm: () => {
+        onConfirm: async () => {
           data = normalizeStateData(isReplace ? { ...blankData(), ...parsed.data } : mergeData(data, parsed.data));
-          persist();
+          await persist();
           toast('Импорт завершён');
         }
       });
@@ -1350,7 +1347,7 @@ function importFile(mode) {
   input.click();
 }
 
-function calendarExport(accountId, type, updateId = null, cancel = false) {
+async function calendarExport(accountId, type, updateId = null, cancel = false) {
   const a = data.accounts.find(x => x.id === accountId),
     old = updateId ? data.calendarEvents.find(x => x.id === updateId) : null;
   if (!a && !old) return;
@@ -1391,8 +1388,7 @@ function calendarExport(accountId, type, updateId = null, cancel = false) {
       exportedAt: new Date().toISOString()
     });
   }
-  save();
-  render();
+  await persist();
   toast(cancel ? 'Файл отмены создан' : 'Файл .ics создан — откройте его для импорта в календарь');
 }
 
@@ -1431,7 +1427,7 @@ function exportCSV() {
   URL.revokeObjectURL(url);
 }
 
-function action(act, id, el = null) {
+async function action(act, id, el = null) {
   switch (act) {
     case 'open-profile': openProfileModal(); break;
     case 'change-account-password': modals.openAccountPasswordModal(); break;
@@ -1485,25 +1481,29 @@ function action(act, id, el = null) {
         .filter(x => Number.isInteger(x) && x >= 0)
         .sort((a, b) => b - a);
       applyTheme(theme);
-      persist();
+      await persist();
       toast('Настройки сохранены и синхронизированы');
       break;
     }
     case 'archive': {
       const a = data.accounts.find(x => x.id === id);
+      if (!a) break;
       a.status = 'archived';
       a.updatedAt = new Date().toISOString();
       log(id, 'edit', accountCalc(a).principalBalance, accountCalc(a).principalBalance, 'Счёт архивирован');
-      save();
       closeModal();
+      await persist();
+      toast('Счёт архивирован');
       break;
     }
     case 'restore': {
       const a = data.accounts.find(x => x.id === id);
+      if (!a) break;
       a.status = 'active';
       a.updatedAt = new Date().toISOString();
-      save();
       closeModal();
+      await persist();
+      toast('Счёт восстановлен');
       break;
     }
     case 'close-account': {
@@ -1514,19 +1514,20 @@ function action(act, id, el = null) {
         message: `Счёт «${a.name}» будет переведён в статус закрытых. Все операции и история по нему сохранятся.`,
         confirmLabel: 'Закрыть счёт',
         danger: true,
-        onConfirm: () => {
+        onConfirm: async () => {
           a.status = 'closed';
           a.closedAt = today();
+          a.updatedAt = new Date().toISOString();
           log(id, 'close', accountCalc(a).principalBalance, accountCalc(a).principalBalance, 'Счёт закрыт');
-          save();
           closeModal();
+          await persist();
           toast('Счёт закрыт');
         }
       });
       break;
     }
     case 'lock':
-      save();
+      await save();
       lockScreen(false);
       break;
     case 'change-password':
@@ -1744,12 +1745,12 @@ function onboarding() {
     `<p class="muted">Шаг 1 из 2. Добавьте банк, чтобы привязать к нему первый вклад. Можно пропустить.</p><div class="form-grid"><label class="wide">Название банка<input name="bank" placeholder="Например, Сбербанк"></label></div>`,
     'Продолжить'
   );
-  $('#modal-form').onsubmit = e => {
+  $('#modal-form').onsubmit = async e => {
     e.preventDefault();
     const name = new FormData(e.target).get('bank').trim();
     if (name) data.banks.push({ id: uid(), name, color: '#2563eb', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
     data.onboarded = true;
-    save();
+    await save();
     modalStack = [];
     modals.openAccountForm();
   };
