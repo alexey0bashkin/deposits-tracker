@@ -669,6 +669,7 @@ export function createModalController(ctx) {
         <button type="button" data-edit-account="${id}">Редактировать</button>
         <button type="button" data-action="${a.status === 'archived' ? 'restore' : 'archive'}" data-id="${id}">${a.status === 'archived' ? 'Восстановить' : 'Архивировать'}</button>
         <button type="button" data-action="close-account" data-id="${id}">Закрыть</button>
+        <button type="button" class="danger" data-action="delete-account" data-id="${id}">Удалить</button>
       </div>`,
       'Закрыть окно',
       () => openDetailView(id)
