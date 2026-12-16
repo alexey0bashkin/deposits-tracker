@@ -1,7 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-import { showPreloader, hidePreloader } from './ui/preloader.js';
-
 const supabase = createClient(
   'https://jkvxssfzntosafcrtbbm.supabase.co',
   'sb_publishable_qUKtp8nNbDJ9sj7owJsU_Q_5Q5MoeU6',
@@ -39,8 +37,14 @@ import {
   banksView, historyView, calendarView, settingsView
 } from './ui/views.js';
 import { createModalController } from './ui/modals.js';
+import { showPreloader, hidePreloader } from './ui/preloader.js';
 
 const SESSION_PIN_KEY = 'dt_session_pin';
+
+function normalizeAlarmTime(raw) {
+  const s = String(raw || '').trim();
+  return /^([01]\d|2[0-3]):([0-5]\d)$/.test(s) ? s : '09:00';
+}
 
 function setSessionPin(pin) {
   try {
@@ -175,9 +179,6 @@ function normalizeStateData(raw) {
     if (validOwnerIds.has(acc.ownerId)) {
       return acc;
     }
-    console.warn('[normalizeStateData] unknown ownerId, restoring:', {
-      accountId: acc.id, ownerId: acc.ownerId
-    });
     const restored = {
       id: acc.ownerId,
       name: `Владелец ${String(acc.ownerId).slice(0, 8)}`,
@@ -192,14 +193,20 @@ function normalizeStateData(raw) {
     return acc;
   });
 
-  // гарантируем остальные поля
   if (!Array.isArray(base.banks)) base.banks = [];
   if (!Array.isArray(base.transactions)) base.transactions = [];
   if (!Array.isArray(base.history)) base.history = [];
   if (!Array.isArray(base.calendarEvents)) base.calendarEvents = [];
   if (!base.settings) base.settings = blankData().settings;
+  base.settings.calendar = {
+    alarmDays: [14, 7, 1],
+    includeDetails: true,
+    alarmTime: '09:00',
+    ...(base.settings.calendar || {})
+  };
+  base.settings.calendar.alarmTime = normalizeAlarmTime(base.settings.calendar.alarmTime);
 
-  return base;   // ← ВАЖНО: тот же объект, а не новый
+  return base;
 }
 
 function writeVaultQueued(snapshot, pin) {
@@ -253,7 +260,6 @@ async function flushPendingPersistence(timeoutMs = 2500) {
 async function pullCloudChanges(silent = true) {
   if (!data || !cloudUser || isPullingCloud || isSyncingCloud || isAuthenticating || isSigningOut) return false;
   if (modalStack.length > 0) return false;
-  // Не перетираем локальные правки в течение 25 секунд после сохранения
   if (Date.now() - lastLocalSaveAt < 25000) return false;
 
   isPullingCloud = true;
@@ -265,7 +271,6 @@ async function pullCloudChanges(silent = true) {
     const nextData = normalizeStateData(merged);
     const remoteUpdatedAt = Date.parse(nextData?.settings?.updatedAt || 0) || 0;
 
-    // Принимаем облачные изменения только если они реально новее локальных
     if (remoteUpdatedAt <= localUpdatedAt) return false;
 
     if (JSON.stringify(nextData) !== JSON.stringify(data)) {
@@ -1213,7 +1218,7 @@ function wire() {
     modals.openPersonForm(b.dataset.editPerson);
   }));
 
-$$('[data-delete-person]').forEach(b => (b.onclick = e => {
+  $$('[data-delete-person]').forEach(b => (b.onclick = e => {
     e.stopPropagation();
     const id = b.dataset.deletePerson;
     const personObj = (data.owners || []).find(x => x.id === id);
@@ -1244,7 +1249,7 @@ $$('[data-delete-person]').forEach(b => (b.onclick = e => {
       }
     });
   }));
-  
+
   $$('[data-account]').forEach(el => (el.onclick = e => {
     if (e.target.closest('button, a')) return;
     modals.openDetailView(el.dataset.account);
@@ -1421,13 +1426,16 @@ async function calendarExport(accountId, type, updateId = null, cancel = false) 
   const uidValue = old?.uid || `${accountId}-${type}-${uid()}`,
     seq = old ? (old.sequence || 0) + 1 : 0,
     details = data.settings.calendar?.includeDetails,
+    alarmDays = data.settings.calendar?.alarmDays || [14, 7, 1],
+    alarmTime = normalizeAlarmTime(data.settings.calendar?.alarmTime),
     title = old?.title || (type === 'end_date' ? 'Окончание срока вклада' : 'Выплата процентов');
   const content = makeICS({
     uid: uidValue,
     title: details ? `${title}: ${a?.name || ''} (${bankName(a?.bankId)})` : title,
     date,
-    description: details ? `Владелец: ${ownerName(a?.ownerId)} · Сумма: ${formatMoney(accountCalc(a).principalBalance, a.currency)}; ставка: ${a.rate}%` : '',
-    alarmDays: data.settings.calendar?.alarmDays || [14, 7, 1],
+    description: details ? `Владелец: ${ownerName(a?.ownerId)} · Сумма: ${formatMoney(accountCalc(a).principalBalance, a.currency)}; ставка: ${a.rate}% · Напоминание: ${alarmTime} МСК` : '',
+    alarmDays,
+    alarmTime,
     sequence: seq,
     cancelled: cancel
   });
@@ -1445,7 +1453,8 @@ async function calendarExport(accountId, type, updateId = null, cancel = false) 
       type,
       title,
       date,
-      alarmDays: data.settings.calendar?.alarmDays || [14, 7, 1],
+      alarmDays,
+      alarmTime,
       uid: uidValue,
       icsContent: content,
       sequence: seq,
@@ -1454,26 +1463,29 @@ async function calendarExport(accountId, type, updateId = null, cancel = false) 
     });
   }
   await persist();
-  toast(cancel ? 'Файл отмены создан' : 'Файл .ics создан — откройте его для импорта в календарь');
+  toast(cancel ? 'Файл отмены создан' : `Файл .ics создан (напоминания в ${alarmTime} МСК)`);
 }
 
 function exportICSAll() {
   const items = collectAllCalendarEvents();
   if (!items.length) return toast('Нет событий с указанными датами');
+  const alarmDays = data.settings.calendar?.alarmDays || [14, 7, 1];
+  const alarmTime = normalizeAlarmTime(data.settings.calendar?.alarmTime);
   let combined = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Capital Tracker//RU\r\nCALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\n';
   for (const x of items) {
     const content = makeICS({
       uid: x.uid,
       title: x.title,
       date: x.date,
-      description: `${x.typeLabel} · ${x.ownerName} · Сумма: ${x.amountText} · Ставка: ${x.rate}%`,
-      alarmDays: data.settings.calendar?.alarmDays || [14, 7, 1]
+      description: `${x.typeLabel} · ${x.ownerName} · Сумма: ${x.amountText} · Ставка: ${x.rate}% · Напоминание: ${alarmTime} МСК`,
+      alarmDays,
+      alarmTime
     });
     combined += content.split('\r\n').slice(5, -2).join('\r\n') + '\r\n';
   }
   combined += 'END:VCALENDAR\r\n';
   downloadICS(combined, `capital-calendar-${today()}.ics`);
-  toast(`Экспортировано событий: ${items.length}`);
+  toast(`Экспортировано событий: ${items.length} (время ${alarmTime} МСК)`);
 }
 
 function exportCSV() {
@@ -1541,6 +1553,7 @@ async function action(act, id, el = null) {
       data.settings.taxLimit = Math.max(0, Math.round(Number($('#tax-limit').value) * 100));
       data.settings.security.autoLock = Math.max(0, Number($('#lock-timeout').value) || 0);
       data.settings.calendar.includeDetails = $('#ics-details').checked;
+      data.settings.calendar.alarmTime = normalizeAlarmTime($('#alarm-time')?.value);
       data.settings.calendar.alarmDays = $$('#alarm-chips .alarm-chip.active')
         .map(btn => Number(btn.dataset.alarmDay))
         .filter(x => Number.isInteger(x) && x >= 0)
@@ -2182,7 +2195,7 @@ if ('caches' in window) {
 }
 
 applyTheme(localStorage.getItem('dt_theme') || 'auto');
-showPreloader('Загрузка приложения…');
+showPreloader('Загрузка приложения');
 installGlobal();
 installSwipeRefresh();
 setup();
