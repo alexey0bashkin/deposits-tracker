@@ -126,8 +126,42 @@ function viewToggleHTML(viewMode) {
   `;
 }
 
-export function accountCardItem(a, ctx, calendarEvent = null) {
-  const { data, hideBalances, bankName, accountCalc } = ctx;
+function renderCardActionsHTML(actions = []) {
+  if (!actions.length) return '';
+  return `
+    <div class="acc-card-actions" style="display:flex;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);flex-wrap:wrap">
+      ${actions.map(act => `
+        <button
+          type="button"
+          class="${act.cls || ''}"
+          ${act.attrs || ''}
+          style="flex:1 1 0;min-width:96px;justify-content:center;padding:7px 10px;font-size:13px"
+        >${act.label}</button>
+      `).join('')}
+    </div>
+  `;
+}
+
+function renderRowActionsHTML(actions = []) {
+  if (!actions.length) return '';
+  return `
+    <div class="bank-row-actions" style="display:flex;gap:6px;flex:none;align-items:center">
+      ${actions.map(act => `
+        <button
+          type="button"
+          class="ghost ${act.cls || ''}"
+          ${act.attrs || ''}
+          title="${esc(act.title || act.label)}"
+          aria-label="${esc(act.title || act.label)}"
+          style="padding:6px 8px;font-size:13px"
+        >${act.icon || act.label}</button>
+      `).join('')}
+    </div>
+  `;
+}
+
+export function accountCardItem(a, ctx, calendarEvent = null, { showActions = true } = {}) {
+  const { data, hideBalances, bankName, ownerName, accountCalc } = ctx;
   const mask = str => (hideBalances ? '••••••' : str);
   const c = accountCalc(a);
   const bankObj = data.banks.find(b => b.id === a.bankId);
@@ -135,48 +169,60 @@ export function accountCardItem(a, ctx, calendarEvent = null) {
   const badge = accountRemainingBadge(a, calendarEvent?.date || null);
   const termText = formatTermText(a);
 
+  const extraButtons = [];
+  if (calendarEvent) {
+    extraButtons.push({
+      label: 'В календарь (.ics)',
+      attrs: `data-calendar-add="${a.id}" data-caltype="${calendarEvent.type}"`
+    });
+  }
+  if (showActions) {
+    extraButtons.push(
+      { label: 'Изменить', attrs: `data-edit-account="${a.id}"` },
+      { label: 'Удалить', cls: 'danger', attrs: `data-delete-account="${a.id}"` }
+    );
+  }
+
   return `
-    <article class="acc-card" data-account="${a.id}" style="--bank-accent:${esc(bankColor)}">
+    <article class="acc-card" data-account="${a.id}" style="--bank-accent:${esc(bankColor)};min-width:0;display:flex;flex-direction:column">
       <div class="acc-card-stripe"></div>
-      <div class="acc-card-head">
-        <div class="acc-card-bank">
-          <span class="color-dot" style="background:${esc(bankColor)}"></span>
-          <span>${esc(bankName(a.bankId))}</span>
+      <div class="acc-card-head" style="gap:8px;min-width:0">
+        <div class="acc-card-bank" style="min-width:0;overflow:hidden;text-overflow:ellipsis">
+          <span class="color-dot" style="background:${esc(bankColor)};flex:none"></span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(bankName(a.bankId))} · ${esc(ownerName(a.ownerId))}</span>
         </div>
-        <span class="pill ${badge.cls}">${badge.text}</span>
+        <span class="pill ${badge.cls}" style="flex:none">${badge.text}</span>
       </div>
 
-      <div class="acc-card-title">${esc(a.name)}</div>
+      <div class="acc-card-title" style="word-break:break-word">${esc(a.name)}</div>
 
-      <div class="acc-card-money">
+      <div class="acc-card-money" style="gap:8px;flex-wrap:wrap">
         <div class="acc-card-sum">${mask(formatMoney(c.principalBalance, a.currency))}</div>
         <div class="acc-card-rate">${Number(a.rate || 0).toFixed(2)}%</div>
       </div>
 
-      <div class="acc-card-term">${esc(termText)}</div>
+      <div class="acc-card-term" style="word-break:break-word">${esc(termText)}</div>
 
-      <div class="acc-card-meta">
+      <div class="acc-card-meta" style="gap:6px;flex-wrap:wrap">
         <span>К концу срока: <b class="positive">+${mask(formatMoney(c.netProfit, a.currency))}</b></span>
         <span>${calendarEvent ? `${esc(calendarEvent.typeLabel)} · ${formatDate(calendarEvent.date)}` : (a.endDate ? `До ${formatDate(a.endDate)}` : 'Без срока')}</span>
       </div>
 
       ${(a.tags && a.tags.length) ? `
-        <div class="acc-card-tags">
+        <div class="acc-card-tags" style="flex-wrap:wrap">
           ${a.tags.slice(0, 4).map(t => `<span class="tag">#${esc(t)}</span>`).join('')}
         </div>
       ` : ''}
 
-      ${calendarEvent ? `
-        <div class="acc-card-footer-btn">
-          <button type="button" data-calendar-add="${a.id}" data-caltype="${calendarEvent.type}">В календарь (.ics)</button>
-        </div>
-      ` : ''}
+      <div style="margin-top:auto">
+        ${renderCardActionsHTML(extraButtons)}
+      </div>
     </article>
   `;
 }
 
-export function accountRowItem(a, ctx, calendarEvent = null) {
-  const { data, hideBalances, bankName, accountCalc } = ctx;
+export function accountRowItem(a, ctx, calendarEvent = null, { showActions = true } = {}) {
+  const { data, hideBalances, bankName, ownerName, accountCalc } = ctx;
   const mask = str => (hideBalances ? '••••••' : str);
   const c = accountCalc(a);
   const bankObj = data.banks.find(b => b.id === a.bankId);
@@ -186,27 +232,40 @@ export function accountRowItem(a, ctx, calendarEvent = null) {
     ? `${esc(calendarEvent.typeLabel)} · ${formatDate(calendarEvent.date)}`
     : (a.endDate ? `до ${formatDate(a.endDate)}` : 'без срока');
 
+  const rowActions = [];
+  if (calendarEvent) {
+    rowActions.push({
+      label: '.ics',
+      title: 'Добавить в календарь (.ics)',
+      attrs: `data-calendar-add="${a.id}" data-caltype="${calendarEvent.type}"`
+    });
+  }
+  if (showActions) {
+    rowActions.push(
+      { label: 'Изменить', icon: '✎', title: 'Изменить счёт', attrs: `data-edit-account="${a.id}"` },
+      { label: 'Удалить', icon: '✕', cls: 'danger', title: 'Удалить счёт', attrs: `data-delete-account="${a.id}"` }
+    );
+  }
+
   return `
-    <div class="acc-row" data-account="${a.id}" style="--bank-accent:${esc(bankColor)}">
-      <div class="acc-row-main">
-        <span class="color-dot" style="background:${esc(bankColor)}"></span>
-        <div class="acc-row-info">
-          <div class="acc-row-title-line">
-            <strong>${esc(a.name)}</strong>
+    <div class="acc-row" data-account="${a.id}" style="--bank-accent:${esc(bankColor)};min-width:0;flex-wrap:wrap;gap:10px">
+      <div class="acc-row-main" style="min-width:0;flex:1 1 220px">
+        <span class="color-dot" style="background:${esc(bankColor)};flex:none"></span>
+        <div class="acc-row-info" style="min-width:0">
+          <div class="acc-row-title-line" style="flex-wrap:wrap;gap:6px">
+            <strong style="word-break:break-word">${esc(a.name)}</strong>
             <span class="pill ${badge.cls}">${badge.text}</span>
           </div>
-          <small>${esc(bankName(a.bankId))} · ${Number(a.rate || 0).toFixed(2)}% · ${dateInfo}</small>
+          <small style="display:block;word-break:break-word">${esc(bankName(a.bankId))} · ${esc(ownerName(a.ownerId))} · ${Number(a.rate || 0).toFixed(2)}% · ${dateInfo}</small>
         </div>
       </div>
 
-      <div class="acc-row-right">
-        <div class="acc-row-money">
+      <div class="acc-row-right" style="gap:10px;flex-wrap:wrap;justify-content:flex-end">
+        <div class="acc-row-money" style="text-align:right">
           <b>${mask(formatMoney(c.principalBalance, a.currency))}</b>
-          <span class="positive small">+${mask(formatMoney(c.netProfit, a.currency))}</span>
+          <span class="positive small" style="display:block">+${mask(formatMoney(c.netProfit, a.currency))}</span>
         </div>
-        ${calendarEvent ? `
-          <button type="button" class="ghost acc-row-ics" data-calendar-add="${a.id}" data-caltype="${calendarEvent.type}" title="Добавить в календарь (.ics)">.ics</button>
-        ` : ''}
+        ${renderRowActionsHTML(rowActions)}
       </div>
     </div>
   `;
@@ -762,15 +821,15 @@ export function banksView(ctx) {
             const initial = (b.name || 'Б').trim().slice(0, 1).toUpperCase();
 
             return `
-              <div class="bank-row" data-open-bank="${b.id}" style="--bank-accent:${esc(color)}">
-                <div class="bank-row-main">
-                  <div class="bank-avatar bank-avatar-sm" style="background:${esc(color)}">${esc(initial)}</div>
-                  <div class="bank-row-info">
-                    <strong>${esc(b.name)}</strong>
+              <div class="bank-row" data-open-bank="${b.id}" style="--bank-accent:${esc(color)};min-width:0;flex-wrap:wrap;gap:10px;cursor:pointer">
+                <div class="bank-row-main" style="min-width:0;flex:1 1 220px">
+                  <div class="bank-avatar bank-avatar-sm" style="background:${esc(color)};flex:none">${esc(initial)}</div>
+                  <div class="bank-row-info" style="min-width:0">
+                    <strong style="word-break:break-word">${esc(b.name)}</strong>
                     ${perOwner.length ? perOwner.map(p => {
                       const col = p.exceeded > 0 ? 'negative' : 'positive';
                       return `
-                        <small class="${col}" style="display:block">
+                        <small class="${col}" style="display:block;word-break:break-word">
                           ${esc(p.personName)} · ${mask(formatMoney(p.totalRub, 'RUB'))} / ${formatMoney(ASV_INSURANCE_LIMIT, 'RUB')} ·
                           ${p.exceeded > 0 ? `Превышение: +${mask(formatMoney(p.exceeded, 'RUB'))}` : `Свободно: ${mask(formatMoney(p.remaining, 'RUB'))}`}
                         </small>
@@ -782,15 +841,15 @@ export function banksView(ctx) {
                   </div>
                 </div>
 
-                <div class="bank-row-right">
-                  <div class="bank-row-money">
+                <div class="bank-row-right" style="gap:10px;flex-wrap:wrap;justify-content:flex-end">
+                  <div class="bank-row-money" style="text-align:right">
                     <b>${mask(formatMoney(totalRub, 'RUB'))}</b>
-                    <span class="small muted">${allCount} ${allCount === 1 ? 'счёт' : allCount < 5 ? 'счёта' : 'счетов'}</span>
+                    <span class="small muted" style="display:block">${allCount} ${allCount === 1 ? 'счёт' : allCount < 5 ? 'счёта' : 'счетов'}</span>
                   </div>
-                  <div class="bank-row-actions">
-                    <button type="button" class="ghost" data-edit-bank="${b.id}" title="Изменить">✎</button>
-                    <button type="button" class="ghost danger" data-delete-bank="${b.id}" title="Удалить">✕</button>
-                  </div>
+                  ${renderRowActionsHTML([
+                    { label: 'Изменить', icon: '✎', title: 'Изменить банк', attrs: `data-edit-bank="${b.id}"` },
+                    { label: 'Удалить', icon: '✕', cls: 'danger', title: 'Удалить банк', attrs: `data-delete-bank="${b.id}"` }
+                  ])}
                 </div>
               </div>
             `;
@@ -803,18 +862,18 @@ export function banksView(ctx) {
             const initial = (b.name || 'Б').trim().slice(0, 1).toUpperCase();
 
             return `
-              <article class="bank-card" data-open-bank="${b.id}" style="--bank-accent:${esc(color)}">
-                <div class="bank-card-top">
-                  <div class="bank-avatar" style="background:${esc(color)}">${esc(initial)}</div>
-                  <div class="bank-card-info">
-                    <strong>${esc(b.name)}</strong>
-                    <small>${allCount} ${allCount === 1 ? 'счёт' : allCount < 5 ? 'счёта' : 'счетов'}${b.comment ? ` · ${esc(b.comment)}` : ''}</small>
+              <article class="bank-card" data-open-bank="${b.id}" style="--bank-accent:${esc(color)};min-width:0;display:flex;flex-direction:column;cursor:pointer">
+                <div class="bank-card-top" style="gap:10px;min-width:0">
+                  <div class="bank-avatar" style="background:${esc(color)};flex:none">${esc(initial)}</div>
+                  <div class="bank-card-info" style="min-width:0;flex:1">
+                    <strong style="word-break:break-word">${esc(b.name)}</strong>
+                    <small style="display:block;word-break:break-word">${allCount} ${allCount === 1 ? 'счёт' : allCount < 5 ? 'счёта' : 'счетов'}${b.comment ? ` · ${esc(b.comment)}` : ''}</small>
                   </div>
-                  ${b.url ? `<a class="link-pill" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer" title="${esc(b.url)}">Сайт ↗</a>` : ''}
+                  ${b.url ? `<a class="link-pill" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer" title="${esc(b.url)}" style="flex:none">Сайт ↗</a>` : ''}
                 </div>
 
                 <div class="bank-card-asv">
-                  <div class="row-between">
+                  <div class="row-between" style="gap:8px;flex-wrap:wrap">
                     <span class="muted small">Размещено в ₽</span>
                     <b style="font-size:16px">${mask(formatMoney(totalRub, 'RUB'))}</b>
                   </div>
@@ -824,14 +883,14 @@ export function banksView(ctx) {
                         const col = p.exceeded > 0 ? 'var(--red)' : p.pct > 85 ? 'var(--yellow)' : 'var(--green)';
                         return `
                           <div>
-                            <div class="row-between small" style="margin-bottom:4px">
+                            <div class="row-between small" style="margin-bottom:4px;gap:6px;flex-wrap:wrap">
                               <b>${esc(p.personName)}</b>
                               <span>${mask(formatMoney(p.totalRub, 'RUB'))} / ${formatMoney(ASV_INSURANCE_LIMIT, 'RUB')}</span>
                             </div>
                             <div class="progress" style="height:6px;margin-bottom:4px">
                               <span style="width:${p.pct}%;background:${col}"></span>
                             </div>
-                            <div class="row-between small" style="margin-bottom:0">
+                            <div class="row-between small" style="margin-bottom:0;gap:6px;flex-wrap:wrap">
                               <span class="muted">${p.accountsCount} ${p.accountsCount === 1 ? 'вклад' : p.accountsCount < 5 ? 'вклада' : 'вкладов'}</span>
                               <span class="${p.exceeded > 0 ? 'negative' : 'positive'}">
                                 ${p.exceeded > 0
@@ -846,9 +905,11 @@ export function banksView(ctx) {
                   ` : `<div class="muted small" style="margin-top:8px">Нет активных вкладов в ₽</div>`}
                 </div>
 
-                <div class="bank-card-actions">
-                  <button type="button" data-edit-bank="${b.id}">Изменить</button>
-                  <button type="button" class="danger" data-delete-bank="${b.id}">Удалить</button>
+                <div style="margin-top:auto">
+                  ${renderCardActionsHTML([
+                    { label: 'Изменить', attrs: `data-edit-bank="${b.id}"` },
+                    { label: 'Удалить', cls: 'danger', attrs: `data-delete-bank="${b.id}"` }
+                  ])}
                 </div>
               </article>
             `;
@@ -969,20 +1030,23 @@ export function historyView(ctx) {
       ${shown.length ? (viewMode === 'list' ? `
         <div class="acc-rows-list">
           ${shown.map(({ h, accName, valueText, label }) => `
-            <div class="acc-row" data-history-item="${esc(h.id)}" style="--bank-accent:var(--accent)">
-              <div class="acc-row-main">
-                <span class="color-dot" style="background:var(--accent)"></span>
-                <div class="acc-row-info">
+            <div class="acc-row" data-history-item="${esc(h.id)}" style="--bank-accent:var(--accent);min-width:0;flex-wrap:wrap;gap:10px;cursor:pointer">
+              <div class="acc-row-main" style="min-width:0;flex:1 1 220px">
+                <span class="color-dot" style="background:var(--accent);flex:none"></span>
+                <div class="acc-row-info" style="min-width:0">
                   <div class="acc-row-title-line">
-                    <strong>${esc(label)} · ${esc(accName)}</strong>
+                    <strong style="word-break:break-word">${esc(label)} · ${esc(accName)}</strong>
                   </div>
-                  <small>${formatDate(h.date)}${h.comment ? ` · ${esc(h.comment)}` : ''}</small>
+                  <small style="display:block;word-break:break-word">${formatDate(h.date)}${h.comment ? ` · ${esc(h.comment)}` : ''}</small>
                 </div>
               </div>
-              <div class="acc-row-right">
-                <div class="acc-row-money">
-                  <b>${valueText}</b>
+              <div class="acc-row-right" style="gap:10px;flex-wrap:wrap;justify-content:flex-end">
+                <div class="acc-row-money" style="text-align:right">
+                  <b>${valueText || '—'}</b>
                 </div>
+                ${renderRowActionsHTML([
+                  { label: 'Удалить', icon: '✕', cls: 'danger', title: 'Удалить запись из истории', attrs: `data-delete-history="${esc(h.id)}"` }
+                ])}
               </div>
             </div>
           `).join('')}
@@ -990,20 +1054,25 @@ export function historyView(ctx) {
       ` : `
         <div class="acc-cards-grid">
           ${shown.map(({ h, accName, valueText, label }) => `
-            <article class="acc-card" data-history-item="${esc(h.id)}" style="--bank-accent:var(--accent)">
+            <article class="acc-card" data-history-item="${esc(h.id)}" style="--bank-accent:var(--accent);min-width:0;display:flex;flex-direction:column;cursor:pointer">
               <div class="acc-card-stripe"></div>
-              <div class="acc-card-head">
-                <div class="acc-card-bank">
-                  <span class="color-dot" style="background:var(--accent)"></span>
-                  <span>${esc(label)}</span>
+              <div class="acc-card-head" style="gap:8px;min-width:0">
+                <div class="acc-card-bank" style="min-width:0">
+                  <span class="color-dot" style="background:var(--accent);flex:none"></span>
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(label)}</span>
                 </div>
-                <span class="pill">${formatDate(h.date)}</span>
+                <span class="pill" style="flex:none">${formatDate(h.date)}</span>
               </div>
-              <div class="acc-card-title">${esc(accName)}</div>
+              <div class="acc-card-title" style="word-break:break-word">${esc(accName)}</div>
               <div class="acc-card-money">
                 <div class="acc-card-sum">${valueText || '—'}</div>
               </div>
-              ${h.comment ? `<div class="acc-card-term">${esc(h.comment)}</div>` : ''}
+              ${h.comment ? `<div class="acc-card-term" style="word-break:break-word">${esc(h.comment)}</div>` : ''}
+              <div style="margin-top:auto">
+                ${renderCardActionsHTML([
+                  { label: 'Удалить', cls: 'danger', attrs: `data-delete-history="${esc(h.id)}"` }
+                ])}
+              </div>
             </article>
           `).join('')}
         </div>
@@ -1197,11 +1266,11 @@ export function calendarView(ctx) {
 
       ${listToShow.length ? (viewMode === 'list' ? `
         <div class="acc-rows-list">
-          ${listToShow.map(ev => accountRowItem(ev.account, ctx, ev)).join('')}
+          ${listToShow.map(ev => accountRowItem(ev.account, ctx, ev, { showActions: false })).join('')}
         </div>
       ` : `
         <div class="acc-cards-grid">
-          ${listToShow.map(ev => accountCardItem(ev.account, ctx, ev)).join('')}
+          ${listToShow.map(ev => accountCardItem(ev.account, ctx, ev, { showActions: false })).join('')}
         </div>
       `) : `
         <div class="empty">
@@ -1236,8 +1305,8 @@ export function settingsView(ctx) {
           <p>Синхронизация с сервером выполняется автоматически при каждом изменении</p>
         </div>
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:14px;background:var(--surface2);border:1px solid var(--border);margin-bottom:14px">
-        <div style="display:flex;align-items:center;gap:12px;min-width:0">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:14px;background:var(--surface2);border:1px solid var(--border);margin-bottom:14px;min-width:0">
+        <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1 1 200px">
           <span class="profile-avatar" style="width:42px;height:42px;font-size:17px;flex:none;background:${esc(profileColor)}">${esc(profileInitial)}</span>
           <div style="min-width:0">
             <strong style="display:block;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(profileName)}</strong>
@@ -1456,28 +1525,28 @@ export function peopleView(ctx) {
             const initial = (person.name || 'Ч').trim().slice(0, 1).toUpperCase();
 
             return `
-              <div class="bank-row" data-open-person="${person.id}" style="--bank-accent:${esc(color)}">
-                <div class="bank-row-main">
-                  <div class="bank-avatar bank-avatar-sm" style="background:${esc(color)}">${esc(initial)}</div>
-                  <div class="bank-row-info">
-                    <strong>${esc(person.name)}</strong>
-                    <small class="muted" style="display:block">
+              <div class="bank-row" data-open-person="${person.id}" style="--bank-accent:${esc(color)};min-width:0;flex-wrap:wrap;gap:10px;cursor:pointer">
+                <div class="bank-row-main" style="min-width:0;flex:1 1 220px">
+                  <div class="bank-avatar bank-avatar-sm" style="background:${esc(color)};flex:none">${esc(initial)}</div>
+                  <div class="bank-row-info" style="min-width:0">
+                    <strong style="word-break:break-word">${esc(person.name)}</strong>
+                    <small class="muted" style="display:block;word-break:break-word">
                       ${accs.length} ${accs.length === 1 ? 'активный счёт' : accs.length < 5 ? 'активных счёта' : 'активных счетов'}${person.comment ? ` · ${esc(person.comment)}` : ''}
                     </small>
-                    <small class="${hasExceeded ? 'negative' : 'positive'}" style="display:block">
+                    <small class="${hasExceeded ? 'negative' : 'positive'}" style="display:block;word-break:break-word">
                       Прибыль к сроку: +${mask(formatMoney(profitRub, 'RUB'))}${hasExceeded ? ' · Есть превышение лимита АСВ' : ''}
                     </small>
                   </div>
                 </div>
 
-                <div class="bank-row-right">
-                  <div class="bank-row-money">
+                <div class="bank-row-right" style="gap:10px;flex-wrap:wrap;justify-content:flex-end">
+                  <div class="bank-row-money" style="text-align:right">
                     <b>${mask(formatMoney(totalRub, 'RUB'))}</b>
                   </div>
-                  <div class="bank-row-actions">
-                    <button type="button" class="ghost" data-edit-person="${person.id}" title="Изменить">✎</button>
-                    ${canDelete ? `<button type="button" class="ghost danger" data-delete-person="${person.id}" title="Удалить">✕</button>` : ''}
-                  </div>
+                  ${renderRowActionsHTML([
+                    { label: 'Изменить', icon: '✎', title: 'Изменить человека', attrs: `data-edit-person="${person.id}"` },
+                    ...(canDelete ? [{ label: 'Удалить', icon: '✕', cls: 'danger', title: 'Удалить человека', attrs: `data-delete-person="${person.id}"` }] : [])
+                  ])}
                 </div>
               </div>
             `;
@@ -1490,30 +1559,32 @@ export function peopleView(ctx) {
             const initial = (person.name || 'Ч').trim().slice(0, 1).toUpperCase();
 
             return `
-              <article class="bank-card" data-open-person="${person.id}" style="--bank-accent:${esc(color)};cursor:pointer">
-                <div class="bank-card-top">
-                  <div class="bank-avatar" style="background:${esc(color)}">${esc(initial)}</div>
-                  <div class="bank-card-info">
-                    <strong>${esc(person.name)}</strong>
-                    <small>${accs.length} ${accs.length === 1 ? 'активный счёт' : accs.length < 5 ? 'активных счёта' : 'активных счетов'}${person.comment ? ` · ${esc(person.comment)}` : ''}</small>
+              <article class="bank-card" data-open-person="${person.id}" style="--bank-accent:${esc(color)};min-width:0;display:flex;flex-direction:column;cursor:pointer">
+                <div class="bank-card-top" style="gap:10px;min-width:0">
+                  <div class="bank-avatar" style="background:${esc(color)};flex:none">${esc(initial)}</div>
+                  <div class="bank-card-info" style="min-width:0;flex:1">
+                    <strong style="word-break:break-word">${esc(person.name)}</strong>
+                    <small style="display:block;word-break:break-word">${accs.length} ${accs.length === 1 ? 'активный счёт' : accs.length < 5 ? 'активных счёта' : 'активных счетов'}${person.comment ? ` · ${esc(person.comment)}` : ''}</small>
                   </div>
-                  ${hasExceeded ? `<span class="pill red">АСВ > 1,4M</span>` : ''}
+                  ${hasExceeded ? `<span class="pill red" style="flex:none">АСВ > 1,4M</span>` : ''}
                 </div>
 
                 <div class="bank-card-asv">
-                  <div class="row-between">
+                  <div class="row-between" style="gap:8px;flex-wrap:wrap">
                     <span class="muted small">Капитал в ₽</span>
                     <b style="font-size:16px">${mask(formatMoney(totalRub, 'RUB'))}</b>
                   </div>
-                  <div class="row-between small" style="margin-top:6px;margin-bottom:0">
+                  <div class="row-between small" style="margin-top:6px;margin-bottom:0;gap:8px;flex-wrap:wrap">
                     <span class="muted">Прибыль к сроку</span>
                     <span class="positive">+${mask(formatMoney(profitRub, 'RUB'))}</span>
                   </div>
                 </div>
 
-                <div class="bank-card-actions">
-                  <button type="button" data-edit-person="${person.id}">Изменить</button>
-                  ${canDelete ? `<button type="button" class="danger" data-delete-person="${person.id}">Удалить</button>` : ''}
+                <div style="margin-top:auto">
+                  ${renderCardActionsHTML([
+                    { label: 'Изменить', attrs: `data-edit-person="${person.id}"` },
+                    ...(canDelete ? [{ label: 'Удалить', cls: 'danger', attrs: `data-delete-person="${person.id}"` }] : [])
+                  ])}
                 </div>
               </article>
             `;
