@@ -926,6 +926,30 @@ function confirmModal({ title, message, details = '', confirmLabel = 'Подтв
   };
 }
 
+function deleteAccountById(id, { closeAllModals = false } = {}) {
+  const a = data.accounts.find(x => x.id === id);
+  if (!a) return;
+  const txCount = (data.transactions || []).filter(t => t.accountId === id).length;
+  confirmModal({
+    title: 'Удалить вклад или счёт?',
+    message: `«${a.name}» будет удалён без возможности восстановления.`,
+    details: txCount
+      ? `Также будут удалены связанные операции (${txCount}) и записи истории по этому счёту.`
+      : 'Связанные записи истории по этому счёту также будут удалены.',
+    confirmLabel: 'Удалить',
+    danger: true,
+    onConfirm: async () => {
+      data.accounts = data.accounts.filter(x => x.id !== id);
+      data.transactions = (data.transactions || []).filter(t => t.accountId !== id);
+      data.history = (data.history || []).filter(h => h.accountId !== id);
+      data.calendarEvents = (data.calendarEvents || []).filter(ev => ev.accountId !== id);
+      if (closeAllModals) closeModal(true);
+      await persist();
+      toast('Вклад удалён');
+    }
+  });
+}
+
 function getContext() {
   const activePerson = (data?.owners || []).find(o => o.id === selectedPersonId) || data?.owners?.[0] || null;
   return {
@@ -1077,7 +1101,7 @@ function render() {
         </button>
       </aside>
 
-      <main class="main">
+      <main class="main" style="min-width:0">
         <header class="topbar">
           <div class="topbar-title-group">
             <div class="topbar-heading">
@@ -1097,7 +1121,7 @@ function render() {
           </div>
         </header>
 
-        <section class="content">
+        <section class="content" style="min-width:0">
           ${viewHTML}
         </section>
       </main>
@@ -1209,7 +1233,10 @@ function wire() {
     page = b.dataset.page;
     render();
   }));
-  $$('[data-action]').forEach(b => (b.onclick = () => action(b.dataset.action, b.dataset.id, b)));
+  $$('[data-action]').forEach(b => (b.onclick = e => {
+    e.stopPropagation();
+    action(b.dataset.action, b.dataset.id, b);
+  }));
   $$('[data-view-mode]').forEach(b => (b.onclick = () => {
     const mode = b.dataset.viewMode;
     if (mode === 'cards' || mode === 'list') {
@@ -1266,16 +1293,47 @@ function wire() {
     if (e.target.closest('button, a')) return;
     modals.openDetailView(el.dataset.account);
   }));
+  $$('[data-edit-account]').forEach(b => (b.onclick = e => {
+    e.stopPropagation();
+    modals.openAccountForm(b.dataset.editAccount);
+  }));
+  $$('[data-delete-account]').forEach(b => (b.onclick = e => {
+    e.stopPropagation();
+    deleteAccountById(b.dataset.deleteAccount, { closeAllModals: false });
+  }));
+
   $$('[data-history-item]').forEach(el => (el.onclick = e => {
     if (e.target.closest('button, a')) return;
     modals.openHistoryDetailView(el.dataset.historyItem);
   }));
-  $$('[data-edit-bank]').forEach(b => (b.onclick = () => modals.openBankForm(b.dataset.editBank)));
+  $$('[data-delete-history]').forEach(b => (b.onclick = e => {
+    e.stopPropagation();
+    const histId = b.dataset.deleteHistory;
+    const hObj = (data.history || []).find(x => x.id === histId);
+    if (!hObj) return;
+    confirmModal({
+      title: 'Удалить запись из истории?',
+      message: `Запись от ${formatDate(hObj.date)}${hObj.comment ? ` («${hObj.comment}»)` : ''} будет удалена из журнала.`,
+      confirmLabel: 'Удалить',
+      danger: true,
+      onConfirm: async () => {
+        data.history = (data.history || []).filter(x => x.id !== histId);
+        await persist();
+        toast('Запись удалена');
+      }
+    });
+  }));
+
+  $$('[data-edit-bank]').forEach(b => (b.onclick = e => {
+    e.stopPropagation();
+    modals.openBankForm(b.dataset.editBank);
+  }));
   $$('[data-open-bank]').forEach(el => (el.onclick = e => {
     if (e.target.closest('button, a')) return;
     modals.openBankAccountsModal(el.dataset.openBank);
   }));
-  $$('[data-delete-bank]').forEach(b => (b.onclick = () => {
+  $$('[data-delete-bank]').forEach(b => (b.onclick = e => {
+    e.stopPropagation();
     const id = b.dataset.deleteBank;
     const bankObj = data.banks.find(x => x.id === id);
     if (!bankObj) return;
@@ -1294,8 +1352,11 @@ function wire() {
       }
     });
   }));
-  $$('[data-edit-account]').forEach(b => (b.onclick = () => modals.openAccountForm(b.dataset.editAccount)));
-  $$('[data-tx]').forEach(b => (b.onclick = () => modals.openTransactionForm(b.dataset.tx, b.dataset.txtype)));
+
+  $$('[data-tx]').forEach(b => (b.onclick = e => {
+    e.stopPropagation();
+    modals.openTransactionForm(b.dataset.tx, b.dataset.txtype);
+  }));
   $$('[data-calendar-add]').forEach(b => (b.onclick = e => {
     e.stopPropagation();
     calendarExport(b.dataset.calendarAdd, b.dataset.caltype);
@@ -1639,27 +1700,7 @@ async function action(act, id, el = null) {
       break;
     }
     case 'delete-account': {
-      const a = data.accounts.find(x => x.id === id);
-      if (!a) break;
-      const txCount = (data.transactions || []).filter(t => t.accountId === id).length;
-      confirmModal({
-        title: 'Удалить вклад или счёт?',
-        message: `«${a.name}» будет удалён без возможности восстановления.`,
-        details: txCount
-          ? `Также будут удалены связанные операции (${txCount}) и записи истории по этому счёту.`
-          : 'Связанные записи истории по этому счёту также будут удалены.',
-        confirmLabel: 'Удалить',
-        danger: true,
-        onConfirm: async () => {
-          data.accounts = data.accounts.filter(x => x.id !== id);
-          data.transactions = (data.transactions || []).filter(t => t.accountId !== id);
-          data.history = (data.history || []).filter(h => h.accountId !== id);
-          data.calendarEvents = (data.calendarEvents || []).filter(ev => ev.accountId !== id);
-          closeModal(true);
-          await persist();
-          toast('Вклад удалён');
-        }
-      });
+      deleteAccountById(id, { closeAllModals: true });
       break;
     }
     case 'lock':
