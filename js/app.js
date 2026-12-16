@@ -1208,6 +1208,39 @@ function wire() {
     e.stopPropagation();
     modals.openPersonForm(b.dataset.editPerson);
   }));
+
+$$('[data-delete-person]').forEach(b => (b.onclick = e => {
+    e.stopPropagation();
+    const id = b.dataset.deletePerson;
+    const personObj = (data.owners || []).find(x => x.id === id);
+    if (!personObj) return;
+
+    if ((data.owners || []).length <= 1) {
+      return toast('Нельзя удалить единственного владельца счетов.');
+    }
+    if (data.accounts.some(a => (a.ownerId || 'default_owner') === id)) {
+      return toast('К человеку привязаны счета. Сначала перенесите их на другого владельца.');
+    }
+
+    confirmModal({
+      title: 'Удалить человека?',
+      message: `Владелец «${personObj.name}» будет удалён из списка.`,
+      confirmLabel: 'Удалить',
+      danger: true,
+      onConfirm: async () => {
+        data.owners = data.owners.filter(x => x.id !== id);
+        if (selectedPersonId === id) {
+          selectedPersonId = data.owners[0]?.id || null;
+        }
+        if (page === 'person') {
+          page = 'people';
+        }
+        await persist();
+        toast('Человек удалён');
+      }
+    });
+  }));
+  
   $$('[data-account]').forEach(el => (el.onclick = e => {
     if (e.target.closest('button, a')) return;
     modals.openDetailView(el.dataset.account);
