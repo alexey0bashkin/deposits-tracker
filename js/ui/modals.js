@@ -11,9 +11,6 @@ import { bindPasswordToggles, renderPasswordToggleBtn } from './components.js';
 import { accountCardItem } from './views.js';
 
 export function createModalController(ctx) {
-  // ─────────────────────────────────────────────────────────────
-  // Персистенция: всегда Promise, всегда await, всегда с логом
-  // ─────────────────────────────────────────────────────────────
   function persistNow() {
     console.log('[persistNow] called. ctx.persist =', typeof ctx.persist, 'ctx.save =', typeof ctx.save);
     try {
@@ -37,9 +34,6 @@ export function createModalController(ctx) {
     return Promise.resolve();
   }
 
-  // ─────────────────────────────────────────────────────────────
-  // Владельцы: не сбрасываем молча, логируем и восстанавливаем
-  // ─────────────────────────────────────────────────────────────
   function ensureOwners(data, { strict = false } = {}) {
     data.owners ??= [];
     if (!data.owners.length) {
@@ -89,9 +83,6 @@ export function createModalController(ctx) {
     return data.owners;
   }
 
-  // ─────────────────────────────────────────────────────────────
-  // Форма человека
-  // ─────────────────────────────────────────────────────────────
   function openPersonForm(id, onSaved = null) {
     const { data, closeModal } = ctx;
     const owners = ensureOwners(data);
@@ -169,9 +160,6 @@ export function createModalController(ctx) {
     };
   }
 
-  // ─────────────────────────────────────────────────────────────
-  // Смена пароля
-  // ─────────────────────────────────────────────────────────────
   function openAccountPasswordModal() {
     const { supabase, closeModal } = ctx;
     if (!supabase) return toast('Облачный клиент недоступен');
@@ -224,9 +212,6 @@ export function createModalController(ctx) {
     };
   }
 
-  // ─────────────────────────────────────────────────────────────
-  // Форма банка
-  // ─────────────────────────────────────────────────────────────
   function openBankForm(id) {
     const { data, closeModal } = ctx;
     const b = data.banks.find(x => x.id === id) || {};
@@ -272,9 +257,6 @@ export function createModalController(ctx) {
     };
   }
 
-  // ─────────────────────────────────────────────────────────────
-  // Форма счёта/вклада
-  // ─────────────────────────────────────────────────────────────
   function openAccountForm(id, presetBankId = '', presetOwnerId = '') {
     const { data, log, closeModal, accountCalc, generateAccountMeta, markCalendarOutdated, ownerName } = ctx;
     const owners = ensureOwners(data);
@@ -363,8 +345,6 @@ export function createModalController(ctx) {
     ctx.openModal(edit ? 'Редактировать счёт' : 'Добавить счёт или вклад', body);
 
     const formEl = $('#modal-form');
-    console.log('[openAccountForm] form wired. formEl =', formEl, 'id =', id, 'edit =', edit, 'owners =', owners.map(o => o.id));
-
     const amountInput = $('#amount-input');
     const rateInput = $('#rate-input');
     const rateWheel = $('#rate-wheel');
@@ -469,8 +449,6 @@ export function createModalController(ctx) {
       const rawOwnerId = String(f.get('ownerId') || '').trim();
       const ownerId = rawOwnerId || ownerSelect.value || a.ownerId || owners[0]?.id || 'default_owner';
 
-      console.log('[openAccountForm] submit. rawOwnerId =', rawOwnerId, 'ownerId =', ownerId, 'validIds =', [...new Set(data.owners.map(o => o.id))]);
-
       if (!f.get('currency')) return toast('Выберите валюту');
       if (rawUrl && !url) return toast('Введите корректную ссылку');
       if (!(amount > 0)) return toast('Сумма должна быть больше нуля');
@@ -479,7 +457,6 @@ export function createModalController(ctx) {
 
       const validIds = new Set(data.owners.map(o => o.id));
       if (!validIds.has(ownerId)) {
-        console.warn('[openAccountForm] unknown ownerId on submit:', ownerId);
         data.owners.push({
           id: ownerId,
           name: `Владелец ${String(ownerId).slice(0, 8)}`,
@@ -519,20 +496,16 @@ export function createModalController(ctx) {
 
       if (edit) {
         const ix = data.accounts.findIndex(x => x.id === id);
-        console.log('[openAccountForm] BEFORE save. ix =', ix, 'data.accounts ids =', data.accounts.map(x => x.id));
         if (ix === -1) {
-          console.error('[openAccountForm] account not found, abort. id =', id);
           toast('Счёт не найден — обновите страницу');
           return;
         }
         data.accounts[ix] = obj;
         log(id, 'edit', before, accountCalc(obj).principalBalance, `Изменены параметры счёта (${ownerName(ownerId)})`);
         markCalendarOutdated(id);
-        console.log('[openAccountForm] AFTER assign. data.accounts[ix] =', data.accounts[ix]);
       } else {
         data.accounts.push(obj);
         log(obj.id, 'create', 0, obj.initialAmount, `Создан счёт (${ownerName(ownerId)})`);
-        console.log('[openAccountForm] AFTER push. data.accounts last =', data.accounts[data.accounts.length - 1]);
       }
 
       try {
@@ -543,23 +516,12 @@ export function createModalController(ctx) {
         return;
       }
 
-      if (edit) {
-        const after = data.accounts.find(x => x.id === id);
-        console.log('[openAccountForm] AFTER persist. acc =', after);
-        if (after && after.ownerId !== ownerId) {
-          console.warn('[openAccountForm] ownerId changed after persist!', { wanted: ownerId, got: after.ownerId });
-        }
-      }
-
       closeModal();
       toast('Счёт сохранён');
       ctx.render?.();
     };
   }
 
-  // ─────────────────────────────────────────────────────────────
-  // Форма транзакции
-  // ─────────────────────────────────────────────────────────────
   function openTransactionForm(id, type) {
     const { data, log, closeModal, accountCalc, markCalendarOutdated } = ctx;
     const a = data.accounts.find(x => x.id === id);
@@ -627,9 +589,6 @@ export function createModalController(ctx) {
     };
   }
 
-  // ─────────────────────────────────────────────────────────────
-  // Детальный просмотр
-  // ─────────────────────────────────────────────────────────────
   function openDetailView(id) {
     const { data, accountCalc, bankName, ownerName, closeModal } = ctx;
     const a = data.accounts.find(x => x.id === id);
@@ -680,9 +639,6 @@ export function createModalController(ctx) {
     };
   }
 
-  // ─────────────────────────────────────────────────────────────
-  // История
-  // ─────────────────────────────────────────────────────────────
   function openHistoryDetailView(id) {
     const { data, hideBalances, bankName, ownerName, closeModal } = ctx;
     const h = data.history.find(x => x.id === id);
@@ -821,10 +777,7 @@ export function createModalController(ctx) {
     };
   }
 
-  // ─────────────────────────────────────────────────────────────
-  // Модалка банка со счетами
-  // ─────────────────────────────────────────────────────────────
-    function openBankAccountsModal(bankId) {
+  function openBankAccountsModal(bankId) {
     const { data, hideBalances, accountCalc, ownerName } = ctx;
     ensureOwners(data);
     const b = data.banks.find(x => x.id === bankId);
@@ -844,7 +797,6 @@ export function createModalController(ctx) {
       personName: ownerName(oId)
     }));
 
-    // Верхний блок: лимит АСВ на банк = 1,4 млн × количество людей в банке
     const ownersCount = ownerIdsInBank.length || 1;
     const bankCapacity = ownersCount * ASV_INSURANCE_LIMIT;
     const bankFree = bankCapacity - rubTotal;
