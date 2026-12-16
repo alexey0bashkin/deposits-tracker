@@ -180,28 +180,40 @@ function writeVaultQueued(snapshot, pin) {
       const encrypted = await encryptData(snapshot, pin);
       await writeVault(encrypted);
     })
-    .catch(e => toast(e.message || 'Ошибка сохранения локального хранилища'));
+    .catch(e => {
+      console.error('Vault write error:', e);
+      toast(e.message || 'Ошибка сохранения локального хранилища');
+    });
   return vaultWritePromise;
 }
 
 function syncCloudNow() {
   if (!data || !cloudUser) return Promise.resolve();
-  const snapshot = structuredClone(data);
+  const snapshot = normalizeStateData(structuredClone(data));
+  const syncStamp = new Date().toISOString();
+  snapshot.settings.updatedAt = syncStamp;
+
   cloudSyncPromise = cloudSyncPromise
     .catch(() => {})
     .then(async () => {
       isSyncingCloud = true;
       try {
         await pushCloudData(supabase, snapshot);
+        if (data && data.settings) {
+          data.settings.updatedAt = syncStamp;
+        }
       } finally {
         isSyncingCloud = false;
       }
     })
-    .catch(err => toast(err.message || 'Ошибка синхронизации с облаком'));
+    .catch(err => {
+      console.error('Cloud sync error:', err);
+      toast(err.message || 'Ошибка синхронизации с облаком');
+    });
   return cloudSyncPromise;
 }
 
-async function flushPendingPersistence(timeoutMs = 1500) {
+async function flushPendingPersistence(timeoutMs = 2500) {
   await Promise.race([
     Promise.all([vaultWritePromise, cloudSyncPromise]),
     new Promise(resolve => setTimeout(resolve, timeoutMs))
@@ -211,23 +223,23 @@ async function flushPendingPersistence(timeoutMs = 1500) {
 async function pullCloudChanges(silent = true) {
   if (!data || !cloudUser || isPullingCloud || isSyncingCloud || isAuthenticating || isSigningOut) return false;
   if (modalStack.length > 0) return false;
-  if (Date.now() - lastLocalSaveAt < 10000) return false;
+  // Не перетираем локальные правки в течение 25 секунд после сохранения
+  if (Date.now() - lastLocalSaveAt < 25000) return false;
 
   isPullingCloud = true;
   try {
-    const beforeIso = data?.settings?.updatedAt || '';
+    const localUpdatedAt = Date.parse(data?.settings?.updatedAt || 0) || 0;
     const merged = await pullCloudData(supabase, data);
     if (!merged) return false;
 
     const nextData = normalizeStateData(merged);
-    const afterIso = nextData?.settings?.updatedAt || '';
-    const changed = JSON.stringify(nextData) !== JSON.stringify(data);
+    const remoteUpdatedAt = Date.parse(nextData?.settings?.updatedAt || 0) || 0;
 
-    if (changed) {
+    // Принимаем облачные изменения только если они реально новее локальных
+    if (remoteUpdatedAt <= localUpdatedAt) return false;
+
+    if (JSON.stringify(nextData) !== JSON.stringify(data)) {
       data = nextData;
-      if (!data.settings.updatedAt) {
-        data.settings.updatedAt = afterIso || beforeIso || new Date().toISOString();
-      }
       if (password) {
         await writeVaultQueued(structuredClone(data), password);
       }
@@ -245,16 +257,29 @@ async function pullCloudChanges(silent = true) {
 }
 
 function save() {
-  if (!data) return;
+  if (!data) return Promise.resolve();
+  const nowIso = new Date().toISOString();
   data = normalizeStateData(data);
-  data.settings.updatedAt = new Date().toISOString();
-  lastLocalSaveAt = Date.now();
-  if (password) {
-    writeVaultQueued(structuredClone(data), password);
+  data.settings.updatedAt = nowIso;
+  for (const acc of data.accounts) {
+    if (!acc.updatedAt) acc.updatedAt = nowIso;
   }
-  syncCloudNow();
+  lastLocalSaveAt = Date.now();
+
+  const tasks = [];
+  if (password) {
+    tasks.push(writeVaultQueued(structuredClone(data), password));
+  }
+  if (cloudUser) {
+    tasks.push(syncCloudNow());
+  }
+  return Promise.all(tasks);
 }
 
+function persist() {
+  render();
+  return save();
+}
 function log(accountId, type, before, after, comment = '') {
   data.history.unshift({
     id: uid(),
