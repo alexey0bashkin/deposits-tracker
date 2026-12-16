@@ -4,7 +4,7 @@ import { esc } from '../core/utils.js';
 
 const PRELOADER_ID = 'app-preloader';
 const STYLE_ID = 'app-preloader-style';
-const HIDE_DURATION_MS = 260;
+const HIDE_DURATION_MS = 280;
 
 let hideTimeoutId = null;
 
@@ -17,28 +17,49 @@ const styles = `
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 14px;
-    background: var(--bg, #efeff4);
-    color: var(--text, #000000);
+    gap: 16px;
+    padding: 24px env(safe-area-inset-right) calc(24px + env(safe-area-inset-bottom)) env(safe-area-inset-left);
+    background-color: var(--bg, #f2f3f7);
+    background-image:
+      radial-gradient(760px 460px at 22% 18%, var(--bg-glow-1, rgba(37, 132, 244, 0.11)), transparent 65%),
+      radial-gradient(680px 420px at 80% 82%, var(--bg-glow-2, rgba(22, 163, 74, 0.07)), transparent 65%);
+    color: var(--text, #0b0d12);
     opacity: 1;
     visibility: visible;
-    transition: opacity ${HIDE_DURATION_MS}ms ease, visibility ${HIDE_DURATION_MS}ms ease;
+    transform: scale(1);
+    transition:
+      opacity ${HIDE_DURATION_MS}ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform ${HIDE_DURATION_MS}ms cubic-bezier(0.22, 1, 0.36, 1),
+      visibility ${HIDE_DURATION_MS}ms ease;
     -webkit-tap-highlight-color: transparent;
     user-select: none;
+    -webkit-user-select: none;
   }
 
   #${PRELOADER_ID}.is-hidden {
     opacity: 0;
     visibility: hidden;
+    transform: scale(1.02);
     pointer-events: none;
   }
 
   .pl-box {
     position: relative;
-    width: 84px;
-    height: 84px;
+    width: 92px;
+    height: 92px;
     display: grid;
     place-items: center;
+  }
+
+  .pl-glow {
+    position: absolute;
+    inset: 10px;
+    border-radius: 24px;
+    background: var(--accent, #2584f4);
+    opacity: 0.16;
+    filter: blur(18px);
+    animation: plPulse 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    pointer-events: none;
   }
 
   .pl-svg-ring {
@@ -47,27 +68,39 @@ const styles = `
     width: 100%;
     height: 100%;
     transform: rotate(-90deg);
-    animation: plSpin 1.05s linear infinite;
+    animation: plSpin 1.15s linear infinite;
   }
 
-  .pl-svg-ring circle {
+  .pl-svg-ring .pl-ring-track {
     fill: none;
-    stroke: var(--accent, #2563eb);
+    stroke: var(--border, rgba(15, 23, 42, 0.08));
     stroke-width: 2.5;
+  }
+
+  .pl-svg-ring .pl-ring-arc {
+    fill: none;
+    stroke: var(--accent, #2584f4);
+    stroke-width: 2.75;
     stroke-linecap: round;
-    stroke-dasharray: 56 180;
-    animation: plDash 1.5s ease-in-out infinite;
+    stroke-dasharray: 58 210;
+    animation: plDash 1.55s cubic-bezier(0.22, 1, 0.36, 1) infinite;
   }
 
   .pl-logo {
     position: relative;
     z-index: 1;
-    width: 60px;
-    height: 60px;
-    border-radius: 18px;
+    width: 64px;
+    height: 64px;
+    border-radius: 20px;
     overflow: hidden;
-    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
-    animation: plBreathe 2.2s ease-in-out infinite;
+    background: var(--glass, rgba(255, 255, 255, 0.78));
+    border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.65));
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    box-shadow:
+      0 10px 28px rgba(15, 23, 42, 0.16),
+      inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    animation: plBreathe 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
   }
 
   .pl-logo svg {
@@ -78,9 +111,12 @@ const styles = `
 
   .pl-text {
     font-size: 14px;
-    font-weight: 500;
-    color: var(--muted, #8e8e93);
-    letter-spacing: -0.01em;
+    font-weight: 600;
+    color: var(--muted, #6e7382);
+    letter-spacing: -0.015em;
+    text-align: center;
+    max-width: min(320px, 85vw);
+    overflow-wrap: anywhere;
   }
 
   @keyframes plSpin {
@@ -91,16 +127,16 @@ const styles = `
 
   @keyframes plDash {
     0% {
-      stroke-dasharray: 28 208;
+      stroke-dasharray: 28 240;
       stroke-dashoffset: 0;
     }
     50% {
-      stroke-dasharray: 96 140;
-      stroke-dashoffset: -36;
+      stroke-dasharray: 104 164;
+      stroke-dashoffset: -42;
     }
     100% {
-      stroke-dasharray: 28 208;
-      stroke-dashoffset: -168;
+      stroke-dasharray: 28 240;
+      stroke-dashoffset: -192;
     }
   }
 
@@ -109,21 +145,34 @@ const styles = `
       transform: scale(1);
     }
     50% {
-      transform: scale(1.03);
+      transform: scale(1.035);
+    }
+  }
+
+  @keyframes plPulse {
+    0%, 100% {
+      opacity: 0.14;
+      transform: scale(0.95);
+    }
+    50% {
+      opacity: 0.24;
+      transform: scale(1.06);
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
     #${PRELOADER_ID} {
       transition-duration: 0.01ms !important;
+      transform: none !important;
     }
     .pl-svg-ring,
-    .pl-svg-ring circle,
-    .pl-logo {
+    .pl-svg-ring .pl-ring-arc,
+    .pl-logo,
+    .pl-glow {
       animation: none !important;
     }
-    .pl-svg-ring circle {
-      stroke-dasharray: 72 164;
+    .pl-svg-ring .pl-ring-arc {
+      stroke-dasharray: 76 192;
     }
   }
 `;
@@ -139,8 +188,10 @@ function injectStyles() {
 function buildMarkup(text) {
   return `
     <div class="pl-box" aria-hidden="true">
-      <svg class="pl-svg-ring" viewBox="0 0 84 84">
-        <circle cx="42" cy="42" r="38" />
+      <div class="pl-glow"></div>
+      <svg class="pl-svg-ring" viewBox="0 0 92 92">
+        <circle class="pl-ring-track" cx="46" cy="46" r="42" />
+        <circle class="pl-ring-arc" cx="46" cy="46" r="42" />
       </svg>
       <div class="pl-logo">${appLogoSVG}</div>
     </div>
