@@ -150,7 +150,7 @@ let vaultWritePromise = Promise.resolve();
 let cloudSyncPromise = Promise.resolve();
 
 function normalizeStateData(raw) {
-  const base = { ...blankData(), ...(raw || {}) };
+  const base = raw || {};
   base.owners ??= [];
   if (!base.owners.length) {
     const pName = String(base.settings?.profile?.name || '').trim() || 'Я';
@@ -173,7 +173,6 @@ function normalizeStateData(raw) {
     if (validOwnerIds.has(acc.ownerId)) {
       return acc;
     }
-    // ownerId есть, но владельца нет — НЕ сбрасываем, а восстанавливаем «теневого»
     console.warn('[normalizeStateData] unknown ownerId, restoring:', {
       accountId: acc.id, ownerId: acc.ownerId
     });
@@ -191,7 +190,14 @@ function normalizeStateData(raw) {
     return acc;
   });
 
-  return base;
+  // гарантируем остальные поля
+  if (!Array.isArray(base.banks)) base.banks = [];
+  if (!Array.isArray(base.transactions)) base.transactions = [];
+  if (!Array.isArray(base.history)) base.history = [];
+  if (!Array.isArray(base.calendarEvents)) base.calendarEvents = [];
+  if (!base.settings) base.settings = blankData().settings;
+
+  return base;   // ← ВАЖНО: тот же объект, а не новый
 }
 
 function writeVaultQueued(snapshot, pin) {
