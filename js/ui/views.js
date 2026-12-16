@@ -1133,3 +1133,146 @@ export function settingsView(ctx) {
     </div>
   `;
 }
+
+export function peopleView(ctx) {
+  const { data, hideBalances, activeTaxLimit } = ctx;
+  const mask = str => (hideBalances ? '••••••' : str);
+  const owners = data.owners || [];
+  const currentYear = new Date().getFullYear();
+  const taxLimit = activeTaxLimit(currentYear);
+
+  return `
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2>Люди</h2>
+          <p>Владельцы счетов, суммы и лимиты АСВ (1,4 млн ₽ на человека в каждом банке)</p>
+        </div>
+        <button type="button" class="primary" data-action="add-person">＋ Добавить</button>
+      </div>
+
+      ${owners.length ? `
+        <div class="bank-cards-grid">
+          ${owners.map(person => {
+            const accs = (data.accounts || []).filter(
+              a => a.status === 'active' && (a.ownerId || 'default_owner') === person.id
+            );
+            const totalRub = accs
+              .filter(a => a.currency === 'RUB')
+              .reduce((s, a) => s + ctx.accountCalc(a).principalBalance, 0);
+            const profitRub = accs
+              .filter(a => a.currency === 'RUB')
+              .reduce((s, a) => s + ctx.accountCalc(a).netProfit, 0);
+            const color = person.color || '#2563eb';
+            const initial = (person.name || 'Ч').trim().slice(0, 1).toUpperCase();
+
+            return `
+              <article class="bank-card" data-open-person="${person.id}" style="--bank-accent:${esc(color)};cursor:pointer">
+                <div class="bank-card-top">
+                  <div class="bank-avatar" style="background:${esc(color)}">${esc(initial)}</div>
+                  <div class="bank-card-info">
+                    <strong>${esc(person.name)}</strong>
+                    <small>${accs.length} ${accs.length === 1 ? 'активный счёт' : accs.length < 5 ? 'активных счёта' : 'активных счетов'}${person.comment ? ` · ${esc(person.comment)}` : ''}</small>
+                  </div>
+                  <button type="button" class="ghost" data-edit-person="${person.id}" title="Редактировать">✎</button>
+                </div>
+
+                <div class="bank-card-asv">
+                  <div class="row-between">
+                    <span class="muted small">Капитал в ₽</span>
+                    <b style="font-size:16px">${mask(formatMoney(totalRub, 'RUB'))}</b>
+                  </div>
+                  <div class="row-between small" style="margin-top:6px;margin-bottom:0">
+                    <span class="muted">Прибыль к сроку</span>
+                    <span class="positive">+${mask(formatMoney(profitRub, 'RUB'))}</span>
+                  </div>
+                </div>
+              </article>
+            `;
+          }).join('')}
+        </div>
+      ` : `
+        <div class="empty">
+          <div class="emoji">👥</div>
+          <strong>Пока нет людей</strong>
+          <span>Добавьте владельца счетов, чтобы разделять вклады и лимиты АСВ.</span>
+          <p><button type="button" class="primary" data-action="add-person">Добавить человека</button></p>
+        </div>
+      `}
+      ${taxLimit ? `<p class="footer-note">Годовой налоговый лимит (${currentYear}): ${formatMoney(taxLimit, 'RUB')}</p>` : ''}
+    </div>
+  `;
+}
+
+export function personDetailView(ctx) {
+  const { data, hideBalances, selectedPersonId, viewMode = 'cards' } = ctx;
+  const mask = str => (hideBalances ? '••••••' : str);
+  const owners = data.owners || [];
+  const person = owners.find(o => o.id === selectedPersonId) || owners[0];
+
+  if (!person) {
+    return `
+      <div class="card">
+        <div class="empty">
+          <strong>Человек не найден</strong>
+          <p><button type="button" class="ghost" data-page="people">← К списку людей</button></p>
+        </div>
+      </div>
+    `;
+  }
+
+  const personAccs = (data.accounts || []).filter(
+    a => (a.ownerId || 'default_owner') === person.id
+  );
+  const activePersonAccs = personAccs.filter(a => a.status === 'active');
+  const totalRub = activePersonAccs
+    .filter(a => a.currency === 'RUB')
+    .reduce((s, a) => s + ctx.accountCalc(a).principalBalance, 0);
+
+  return `
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2>${esc(person.name)}</h2>
+          <p>${person.comment ? esc(person.comment) : 'Профиль владельца вкладов и счетов'}</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="ghost" data-page="people">← Назад</button>
+          <button type="button" data-edit-person="${person.id}">Изменить</button>
+          <button type="button" class="primary" data-action="add-account" data-preset-owner="${person.id}">＋ Вклад</button>
+        </div>
+      </div>
+
+      <div class="detail-grid" style="margin-bottom:16px">
+        <div class="detail-box">
+          <small>Активно в ₽</small>
+          <strong>${mask(formatMoney(totalRub, 'RUB'))}</strong>
+        </div>
+        <div class="detail-box">
+          <small>Активных счетов</small>
+          <strong>${activePersonAccs.length}</strong>
+        </div>
+        <div class="detail-box">
+          <small>Всего продуктов</small>
+          <strong>${personAccs.length}</strong>
+        </div>
+      </div>
+
+      ${personAccs.length ? (viewMode === 'list' ? `
+        <div class="acc-rows-list">
+          ${personAccs.map(a => accountRowItem(a, ctx)).join('')}
+        </div>
+      ` : `
+        <div class="acc-cards-grid">
+          ${personAccs.map(a => accountCardItem(a, ctx)).join('')}
+        </div>
+      `) : `
+        <div class="empty">
+          <div class="emoji">▤</div>
+          <strong>У этого человека пока нет счетов</strong>
+          <span>Добавьте вклад или накопительный счёт на имя «${esc(person.name)}».</span>
+        </div>
+      `}
+    </div>
+  `;
+}
