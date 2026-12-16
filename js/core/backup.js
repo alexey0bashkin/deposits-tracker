@@ -32,7 +32,9 @@ export function mergeData(current, incoming) {
     const map = new Map((out[key] || []).map(x => [x.id, x]));
     for (const item of incoming[key] || []) {
       const old = map.get(item.id);
-      if (!old || (item.updatedAt || item.createdAt || '') >= (old.updatedAt || old.createdAt || '')) {
+      const incomingTime = Date.parse(item.updatedAt || item.createdAt || 0) || 0;
+      const currentTime = Date.parse(old?.updatedAt || old?.createdAt || 0) || 0;
+      if (!old || incomingTime > currentTime) {
         map.set(item.id, item);
       }
     }
