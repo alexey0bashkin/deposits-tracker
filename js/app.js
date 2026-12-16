@@ -211,7 +211,7 @@ async function flushPendingPersistence(timeoutMs = 1500) {
 async function pullCloudChanges(silent = true) {
   if (!data || !cloudUser || isPullingCloud || isSyncingCloud || isAuthenticating || isSigningOut) return false;
   if (modalStack.length > 0) return false;
-  if (Date.now() - lastLocalSaveAt < 5000) return false;
+  if (Date.now() - lastLocalSaveAt < 10000) return false;
 
   isPullingCloud = true;
   try {
@@ -820,6 +820,10 @@ function openModal(title, body, submitLabel = 'Сохранить', onRestore = 
   render();
 }
 
+function replaceTopModal() {
+  modalStack.pop();
+}
+
 function closeModal(all = false) {
   if (all) {
     modalStack = [];
@@ -914,7 +918,8 @@ const modals = createModalController({
   generateAccountMeta,
   markCalendarOutdated,
   openModal,
-  closeModal
+  closeModal,
+  replaceTopModal
 });
 
 function render() {
