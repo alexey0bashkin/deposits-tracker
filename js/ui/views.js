@@ -234,7 +234,6 @@ export function dashboardView(ctx) {
 
   const primaryAccounts = accounts.filter(a => a.currency === primaryCurrency);
 
-  // Разбивка общего капитала по владельцам (в primaryCurrency)
   const ownerTotalsMap = new Map();
   for (const a of primaryAccounts) {
     const oId = a.ownerId || 'default_owner';
@@ -268,7 +267,6 @@ export function dashboardView(ctx) {
     : 0;
   const monthlyIncome = Math.round((primaryTotal * (weightedRate / 100)) / 12);
 
-  // Группировка по банкам с разбивкой по людям
   const bankMap = new Map();
   for (const a of primaryAccounts) {
     const bId = a.bankId || 'none';
@@ -692,7 +690,6 @@ export function banksView(ctx) {
       const bankAccs = active.filter(x => x.bankId === b.id && x.currency === 'RUB');
       const bankTotal = bankAccs.reduce((s, x) => s + accountCalc(x).principalBalance, 0);
 
-      // Разбивка по людям в этом банке
       const ownerIds = [...new Set(bankAccs.map(x => x.ownerId || 'default_owner'))];
       const perOwner = ownerIds.map(oId => {
         const accs = bankAccs.filter(x => (x.ownerId || 'default_owner') === oId);
@@ -711,7 +708,6 @@ export function banksView(ctx) {
         };
       });
 
-      // Для сортировки по остатку АСВ — сумма свободных средств по людям (с учётом превышений)
       const totalFree = perOwner.reduce((s, p) => s + (p.exceeded > 0 ? -p.exceeded : p.remaining), 0);
 
       return {
@@ -1140,6 +1136,7 @@ export function settingsView(ctx) {
   const profileInitial = profile?.initial || (Array.from(profileName)[0] || 'П').toUpperCase();
   const profileColor = profile?.color || s.profile?.color || '#2563eb';
   const accountEmail = cloudUser?.email || 'Авторизован';
+  const alarmTime = s.calendar?.alarmTime || '09:00';
 
   return `
     <div class="card">
@@ -1188,9 +1185,12 @@ export function settingsView(ctx) {
         <label>Автоблокировка (минут, 0 — откл.)
           <input id="lock-timeout" type="number" min="0" max="120" value="${s.security?.autoLock ?? 5}">
         </label>
+        <label>Время напоминания (МСК, UTC+3)
+          <input id="alarm-time" type="time" value="${esc(alarmTime)}">
+        </label>
         <label class="checkline"><input id="ics-details" type="checkbox" ${s.calendar?.includeDetails ? 'checked' : ''}> Включать детали счёта в календарь</label>
         <div class="wide">
-          <label>Напоминать о событиях календаря</label>
+          <label>Напоминать о событиях календаря (в ${esc(alarmTime)} по МСК)</label>
           <div class="alarm-chips" id="alarm-chips">
             ${[
               [0, 'День в день'],
