@@ -192,8 +192,8 @@ export function createModalController(ctx) {
     const a = data.accounts.find(x => x.id === id) || {};
     const edit = !!id;
     const defaultType = a.type || 'deposit';
-    const defaultBankId = a.bankId || presetBankId || (data.banks[0]?.id || '');
-    const defaultOwnerId = a.ownerId || presetOwnerId || owners[0]?.id || '';
+    const defaultBankId = presetBankId || a.bankId || (data.banks[0]?.id || '');
+    const defaultOwnerId = presetOwnerId || a.ownerId || owners[0]?.id || '';
     const defaultRate = Number(a.rate ?? 16);
     const initialMeta = generateAccountMeta(defaultType, defaultBankId, a.endDate || '', defaultRate, defaultOwnerId);
     const initialAmountFormatted = edit ? formatNormalizedDisplay(String(a.initialAmount / 100)) : '';
@@ -285,8 +285,10 @@ export function createModalController(ctx) {
     const endDateInput = $('#end-date-input');
 
     $('#quick-add-owner-btn').onclick = () => {
+      const selectedBank = bankSelect.value;
       openPersonForm(null, created => {
-        openAccountForm(id, bankSelect.value, created.id);
+        closeModal();
+        openAccountForm(id, selectedBank, created.id);
       });
     };
 
@@ -373,7 +375,7 @@ export function createModalController(ctx) {
         amount = parseNormalizedNumber(f.get('initialAmount')),
         rawUrl = f.get('url').trim(),
         url = safeUrl(rawUrl),
-        ownerId = f.get('ownerId') || owners[0]?.id || 'default_owner';
+        ownerId = String(f.get('ownerId') || ownerSelect.value || owners[0]?.id || 'default_owner');
 
       if (!f.get('currency')) return toast('Выберите валюту');
       if (rawUrl && !url) return toast('Введите корректную ссылку');
@@ -451,10 +453,11 @@ export function createModalController(ctx) {
       if (!Number.isFinite(v) || v < 0 || (type !== 'rate' && v <= 0)) return toast('Введите корректную сумму или ставку');
       if (type === 'rate') {
         if (v > 100) return toast('Ставка должна быть от 0 до 100%');
+        const prevRate = Number(a.rate ?? 0);
         a.rate = v;
         a.rateHistory ??= [];
         a.rateHistory.push({ date, rate: v });
-        log(id, 'rate', a.rateHistory.at(-2)?.rate || 0, v, comment || 'Изменена ставка');
+        log(id, 'rate', prevRate, v, comment || 'Изменена ставка');
       } else {
         const before = accountCalc(a).principalBalance,
           tx = { id: uid(), accountId: id, date, type, amount: Math.round(v * 100), comment, createdAt: new Date().toISOString() };
@@ -673,7 +676,7 @@ export function createModalController(ctx) {
     const mask = str => (hideBalances ? '••••••' : str);
     const bankAccs = data.accounts
       .filter(a => a.bankId === bankId)
-      .sort((a, b) => accountCalc(b).principalBalance - accountCalc(a).principalBalance);
+      .sort((a, bAcc) => accountCalc(bAcc).principalBalance - accountCalc(a).principalBalance);
 
     const rubActive = bankAccs.filter(a => a.status === 'active' && a.currency === 'RUB');
     const rubTotal = rubActive.reduce((s, a) => s + accountCalc(a).principalBalance, 0);
