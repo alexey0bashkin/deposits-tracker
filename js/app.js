@@ -135,6 +135,12 @@ let data = null,
   sortBy = 'balanceDesc',
   bankSearchTerm = '',
   bankSortBy = 'balanceDesc',
+  peopleSearchTerm = '',
+  peopleFilterStatus = 'all',
+  peopleSortBy = 'balanceDesc',
+  historySearchTerm = '',
+  historyFilterType = 'all',
+  historySortBy = 'dateDesc',
   calMonth = today().slice(0, 7),
   calSelectedDate = null,
   calSearchTerm = '',
@@ -935,6 +941,12 @@ function getContext() {
     sortBy,
     bankSearchTerm,
     bankSortBy,
+    peopleSearchTerm,
+    peopleFilterStatus,
+    peopleSortBy,
+    historySearchTerm,
+    historyFilterType,
+    historySortBy,
     selectedPersonId: activePerson?.id || null,
     calMonth,
     calSelectedDate,
@@ -1029,7 +1041,7 @@ function render() {
     `)
     .join('');
 
-  const mobileNavItems = navItems.filter(([id]) => id !== 'history');
+  const mobileNavItems = navItems;
   const mobileActiveIdx = Math.max(0, mobileNavItems.findIndex(([id]) => id === navPageForActive));
   const mobileNavHTML = mobileNavItems
     .map(([id, icon, label]) => `
@@ -1109,7 +1121,7 @@ function bindMobileNavSlider() {
   const indicator = $('#mobile-nav-indicator');
   if (!pill || !indicator) return;
 
-  const mobileNavItems = navItems.filter(([id]) => id !== 'history');
+  const mobileNavItems = navItems;
   const buttons = $$('button[data-page]', pill);
   const count = buttons.length;
   if (!count) return;
@@ -1327,6 +1339,24 @@ function wire() {
       $('#bank-search')?.setSelectionRange(pos, pos);
     };
   }
+  if ($('#people-search')) {
+    $('#people-search').oninput = e => {
+      peopleSearchTerm = e.target.value;
+      const pos = e.target.selectionStart;
+      render();
+      $('#people-search')?.focus();
+      $('#people-search')?.setSelectionRange(pos, pos);
+    };
+  }
+  if ($('#history-search')) {
+    $('#history-search').oninput = e => {
+      historySearchTerm = e.target.value;
+      const pos = e.target.selectionStart;
+      render();
+      $('#history-search')?.focus();
+      $('#history-search')?.setSelectionRange(pos, pos);
+    };
+  }
   if ($('#cal-search')) {
     $('#cal-search').oninput = e => {
       calSearchTerm = e.target.value;
@@ -1344,6 +1374,10 @@ function wire() {
   if ($('#type-filter')) $('#type-filter').onchange = e => { filterType = e.target.value; render(); };
   if ($('#sort')) $('#sort').onchange = e => { sortBy = e.target.value; render(); };
   if ($('#bank-sort')) $('#bank-sort').onchange = e => { bankSortBy = e.target.value; render(); };
+  if ($('#people-filter')) $('#people-filter').onchange = e => { peopleFilterStatus = e.target.value; render(); };
+  if ($('#people-sort')) $('#people-sort').onchange = e => { peopleSortBy = e.target.value; render(); };
+  if ($('#history-type-filter')) $('#history-type-filter').onchange = e => { historyFilterType = e.target.value; render(); };
+  if ($('#history-sort')) $('#history-sort').onchange = e => { historySortBy = e.target.value; render(); };
   if ($('#cal-type-filter')) $('#cal-type-filter').onchange = e => { calFilterType = e.target.value; render(); };
   if ($('#cal-bank-filter')) $('#cal-bank-filter').onchange = e => { calFilterBank = e.target.value; render(); };
   if ($('#cal-sort')) $('#cal-sort').onchange = e => { calSortBy = e.target.value; render(); };
@@ -2127,6 +2161,10 @@ function installGlobal() {
       e.preventDefault();
       if (page === 'banks') {
         $('#bank-search')?.focus();
+      } else if (page === 'people') {
+        $('#people-search')?.focus();
+      } else if (page === 'history') {
+        $('#history-search')?.focus();
       } else if (page === 'calendar') {
         $('#cal-search')?.focus();
       } else {
@@ -2195,7 +2233,7 @@ if ('caches' in window) {
 }
 
 applyTheme(localStorage.getItem('dt_theme') || 'auto');
-showPreloader('Загрузка приложения');
+showPreloader('Загрузка');
 installGlobal();
 installSwipeRefresh();
 setup();
