@@ -165,10 +165,32 @@ function normalizeStateData(raw) {
   }
   const validOwnerIds = new Set(base.owners.map(o => o.id));
   const fallbackOwnerId = base.owners[0].id;
-  base.accounts = (base.accounts || []).map(acc => ({
-    ...acc,
-    ownerId: acc.ownerId && validOwnerIds.has(acc.ownerId) ? acc.ownerId : fallbackOwnerId
-  }));
+
+  base.accounts = (base.accounts || []).map(acc => {
+    if (!acc.ownerId) {
+      return { ...acc, ownerId: fallbackOwnerId };
+    }
+    if (validOwnerIds.has(acc.ownerId)) {
+      return acc;
+    }
+    // ownerId есть, но владельца нет — НЕ сбрасываем, а восстанавливаем «теневого»
+    console.warn('[normalizeStateData] unknown ownerId, restoring:', {
+      accountId: acc.id, ownerId: acc.ownerId
+    });
+    const restored = {
+      id: acc.ownerId,
+      name: `Владелец ${String(acc.ownerId).slice(0, 8)}`,
+      color: '#94a3b8',
+      comment: 'Восстановлен автоматически',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      _restored: true
+    };
+    base.owners.push(restored);
+    validOwnerIds.add(restored.id);
+    return acc;
+  });
+
   return base;
 }
 
