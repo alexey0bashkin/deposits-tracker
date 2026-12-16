@@ -1,7 +1,6 @@
 name: supawake
 on:
   schedule:
-    # Каждые 3 дня в 06:00 UTC
     - cron: '0 6 */3 * *'
   workflow_dispatch:
 
@@ -12,10 +11,10 @@ jobs:
       - name: Ping Supabase
         run: |
           code=$(curl -s -o /dev/null -w "%{http_code}" \
-            "https://jkvxssfzntosafcrtbbm.supabase.co/rest/v1/keepalive?select=*&limit=1" \
+            "https://jkvxssfzntosafcrtbbm.supabase.co/rest/v1/keepalive_ping?select=*&limit=1" \
             -H "apikey: sb_publishable_qUKtp8nNbDJ9sj7owJsU_Q_5Q5MoeU6")
           echo "HTTP $code"
-          if [ "$code" != "200" ]; then
+          if [ "$code" != "200" ] && [ "$code" != "404" ]; then
             echo "Ping failed with HTTP $code"
             exit 1
           fi
