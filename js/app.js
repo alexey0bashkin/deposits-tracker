@@ -1,3 +1,10 @@
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+const supabase = createClient(
+  'https://jkvxssfzntosafcrtbbm.supabase.co',
+  'sb_publishable_qUKtp8nNbDJ9sj7owJsU_Q_5Q5MoeU6'
+);
+
 import {
   encryptData, decryptData, hasVault, readVault, writeVault,
   hasBiometrics, enableBiometrics, disableBiometrics, unlockWithBiometrics
@@ -7,6 +14,10 @@ import {
 } from './core/calculations.js';
 import { makeBackup, validateBackup, mergeData, downloadJSON } from './core/backup.js';
 import { makeICS, downloadICS } from './core/calendar.js';
+import {
+  getSessionUser, signInEmail, signUpEmail, signOutCloud,
+  pullCloudData, pushCloudData
+} from './core/cloud.js';
 import {
   $, $$, uid, today, esc, toast, TYPE_NAMES, normalizePin, blankData
 } from './core/utils.js';
@@ -117,10 +128,33 @@ let data = null,
   isAuthenticating = false,
   lockKeyHandler = null;
 
+let cloudSyncTimer = null;
+let cloudSyncPromise = Promise.resolve();
+
+function syncCloudNow() {
+  if (!data) return Promise.resolve();
+  const snapshot = structuredClone(data);
+  cloudSyncPromise = cloudSyncPromise
+    .catch(() => {})
+    .then(() => pushCloudData(supabase, snapshot))
+    .catch(err => toast(err.message || 'Ошибка синхронизации с облаком'));
+  return cloudSyncPromise;
+}
+
+function scheduleCloudSync(delay = 400) {
+  clearTimeout(cloudSyncTimer);
+  cloudSyncTimer = setTimeout(() => {
+    syncCloudNow();
+  }, delay);
+}
+
 function save() {
   if (!data) return;
   data.settings.updatedAt = new Date().toISOString();
-  encryptData(data, password).then(writeVault).catch(e => toast(e.message));
+  if (password) {
+    encryptData(data, password).then(writeVault).catch(e => toast(e.message));
+  }
+  scheduleCloudSync();
 }
 
 function log(accountId, type, before, after, comment = '') {
@@ -156,6 +190,78 @@ function getProfileInfo() {
   };
 }
 
+function openCloudAuthModal(onSuccess = null) {
+  openModal(
+    'Аккаунт и синхронизация',
+    `
+      <p class="muted small" style="margin:0 0 12px;line-height:1.45">
+        Войдите или зарегистрируйтесь через email, чтобы синхронизировать вклады и операции между устройствами.
+      </p>
+      <div class="form-grid">
+        <label class="wide">Email
+          <input id="cloud-email" name="email" type="email" autocomplete="email" required placeholder="name@example.com">
+        </label>
+        <label class="wide">Пароль (минимум 6 символов)
+          <input id="cloud-password" name="password" type="password" autocomplete="current-password" minlength="6" required placeholder="••••••••">
+        </label>
+        <div class="wide" style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="primary" id="cloud-signin-btn" style="flex:1;justify-content:center">Войти</button>
+          <button type="button" id="cloud-signup-btn" style="flex:1;justify-content:center">Зарегистрироваться</button>
+        </div>
+      </div>
+    `,
+    'Закрыть'
+  );
+
+  const handleAuth = async mode => {
+    const email = ($('#cloud-email')?.value || '').trim();
+    const pass = $('#cloud-password')?.value || '';
+    if (!email || pass.length < 6) {
+      return toast('Введите корректный email и пароль (от 6 символов)');
+    }
+
+    const signInBtn = $('#cloud-signin-btn');
+    const signUpBtn = $('#cloud-signup-btn');
+    if (signInBtn) signInBtn.disabled = true;
+    if (signUpBtn) signUpBtn.disabled = true;
+
+    try {
+      const user = mode === 'signup'
+        ? await signUpEmail(supabase, email, pass)
+        : await signInEmail(supabase, email, pass);
+
+      const currentLocal = data ? structuredClone(data) : null;
+      const merged = await pullCloudData(supabase, currentLocal);
+      data = { ...blankData(), ...(merged || currentLocal || {}) };
+
+      if (password) {
+        await writeVault(await encryptData(data, password));
+      }
+      await pushCloudData(supabase, data);
+
+      closeModal(true);
+      render();
+      scheduleLock();
+      toast(user?.email ? `Выполнен вход: ${user.email}` : 'Вход выполнен');
+      if (typeof onSuccess === 'function') {
+        await onSuccess(user);
+      }
+    } catch (err) {
+      toast(err.message || 'Ошибка авторизации');
+    } finally {
+      if (signInBtn) signInBtn.disabled = false;
+      if (signUpBtn) signUpBtn.disabled = false;
+    }
+  };
+
+  $('#cloud-signin-btn').onclick = () => handleAuth('signin');
+  $('#cloud-signup-btn').onclick = () => handleAuth('signup');
+  $('#modal-form').onsubmit = e => {
+    e.preventDefault();
+    handleAuth('signin');
+  };
+}
+
 function openProfileModal() {
   const profile = getProfileInfo();
   const palette = ['#2563eb', '#0ea5e9', '#10b981', '#8b5cf6', '#f59e0b', '#ef4444', '#ec4899', '#334155'];
@@ -170,7 +276,7 @@ function openProfileModal() {
         </div>
         <div class="profile-preview-text">
           <strong id="profile-preview-name">${esc(profile.displayName)}</strong>
-          <small class="muted">Сохраняется в локальном хранилище и JSON-бэкапе</small>
+          <small class="muted" id="profile-cloud-status">Проверка облачного аккаунта...</small>
         </div>
       </div>
 
@@ -187,6 +293,13 @@ function openProfileModal() {
             `).join('')}
           </div>
           <input type="hidden" id="profile-color-input" name="color" value="${esc(profile.color)}">
+        </div>
+
+        <div class="wide" id="profile-cloud-box" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border)">
+          <label style="margin-bottom:8px;display:block">Облачная синхронизация (Supabase)</label>
+          <div id="profile-cloud-actions" style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" id="profile-cloud-login-btn">Войти в аккаунт</button>
+          </div>
         </div>
 
         <div class="wide" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border)">
@@ -214,6 +327,47 @@ function openProfileModal() {
   const colorInput = $('#profile-color-input');
   const previewAvatar = $('#profile-preview-avatar');
   const previewName = $('#profile-preview-name');
+  const cloudStatus = $('#profile-cloud-status');
+  const cloudActions = $('#profile-cloud-actions');
+
+  const renderCloudControls = async () => {
+    try {
+      const user = await getSessionUser(supabase);
+      if (!cloudStatus || !cloudActions) return;
+      if (user) {
+        cloudStatus.textContent = `Синхронизация активна: ${user.email || user.id}`;
+        cloudActions.innerHTML = `
+          <button type="button" id="profile-cloud-sync-btn">Синхронизировать сейчас</button>
+          <button type="button" class="ghost" id="profile-cloud-logout-btn">Выйти</button>
+        `;
+        $('#profile-cloud-sync-btn').onclick = async () => {
+          const merged = await pullCloudData(supabase, data);
+          if (merged) {
+            data = { ...blankData(), ...merged };
+            save();
+            render();
+          }
+          await syncCloudNow();
+          toast('Синхронизация завершена');
+        };
+        $('#profile-cloud-logout-btn').onclick = async () => {
+          await signOutCloud(supabase);
+          toast('Вы вышли из облачного аккаунта');
+          await renderCloudControls();
+        };
+      } else {
+        cloudStatus.textContent = 'Локальный режим (вход в облако не выполнен)';
+        cloudActions.innerHTML = `
+          <button type="button" class="primary" id="profile-cloud-login-btn">Войти в аккаунт</button>
+        `;
+        $('#profile-cloud-login-btn').onclick = () => openCloudAuthModal();
+      }
+    } catch {
+      if (cloudStatus) cloudStatus.textContent = 'Статус облака недоступен';
+    }
+  };
+
+  renderCloudControls();
 
   const syncPreview = () => {
     const val = nameInput.value.trim();
@@ -1530,11 +1684,12 @@ function action(act, id) {
         details: 'Если данные ещё понадобятся, сначала сделайте экспорт JSON в настройках.',
         confirmLabel: 'Удалить всё',
         danger: true,
-        onConfirm: () => {
+        onConfirm: async () => {
           setSessionPin('');
           localStorage.removeItem('dt_vault');
           localStorage.removeItem('dt_pin_len');
           disableBiometrics();
+          try { await signOutCloud(supabase); } catch {}
           location.reload();
         }
       });
@@ -1552,12 +1707,27 @@ function detachLockKeys() {
 async function setup() {
   detachLockKeys();
   const app = $('#app');
+
+  let cloudUser = null;
+  try {
+    cloudUser = await getSessionUser(supabase);
+  } catch {
+    cloudUser = null;
+  }
+
   if (hasVault()) {
     const savedSessionPin = getSessionPin();
     if (savedSessionPin) {
       try {
         const decrypted = await decryptData(readVault(), savedSessionPin);
-        data = { ...blankData(), ...decrypted };
+        let merged = { ...blankData(), ...decrypted };
+        if (cloudUser) {
+          try {
+            const cloudMerged = await pullCloudData(supabase, merged);
+            if (cloudMerged) merged = { ...blankData(), ...cloudMerged };
+          } catch {}
+        }
+        data = merged;
         password = savedSessionPin;
         render();
         scheduleLock();
@@ -1569,6 +1739,17 @@ async function setup() {
     }
     lockScreen(true);
     return;
+  }
+
+  if (cloudUser) {
+    try {
+      const remote = await pullCloudData(supabase, null);
+      data = { ...blankData(), ...(remote || {}) };
+      render();
+      scheduleLock();
+      if (!data.onboarded) onboarding();
+      return;
+    } catch {}
   }
 
   setSessionPin('');
@@ -1642,6 +1823,7 @@ async function setup() {
         data = blankData();
       }
       writeVault(await encryptData(data, password));
+      scheduleCloudSync(100);
       render();
       scheduleLock();
       if (importedBackup) {
@@ -1725,21 +1907,32 @@ async function setup() {
         <div class="lock-card">
           <div class="brandmark">${appLogoSVG}</div>
           <h1>Добро пожаловать</h1>
-          <p>Восстановите данные из резервной копии JSON или начните с чистого профиля.</p>
+          <p>Войдите в аккаунт для синхронизации, загрузите JSON-бэкап или начните с чистого профиля.</p>
 
           <div style="display:flex;flex-direction:column;gap:10px;margin:20px 0 14px">
-            <button type="button" class="primary" id="welcome-import-btn" style="width:100%;justify-content:center">
+            <button type="button" class="primary" id="welcome-cloud-btn" style="width:100%;justify-content:center">
+              Войти в аккаунт (облако)
+            </button>
+            <button type="button" id="welcome-import-btn" style="width:100%;justify-content:center">
               Загрузить JSON-бэкап
             </button>
-            <button type="button" id="welcome-new-btn" style="width:100%;justify-content:center">
+            <button type="button" class="ghost" id="welcome-new-btn" style="width:100%;justify-content:center">
               Новый пользователь
             </button>
           </div>
 
-          <p class="small">Все данные шифруются локально на вашем устройстве и никуда не передаются.</p>
+          <p class="small">Локальные данные шифруются на устройстве, облако синхронизируется через Supabase.</p>
         </div>
       </div>
     `;
+
+    $('#welcome-cloud-btn').onclick = () => {
+      data = blankData();
+      render();
+      openCloudAuthModal(async () => {
+        if (!data.onboarded) onboarding();
+      });
+    };
 
     $('#welcome-new-btn').onclick = () => showPinCreator(null, null);
 
@@ -1824,7 +2017,12 @@ function lockScreen(autoBio = false) {
       const decrypted = await decryptData(readVault(), pinToTry);
       detachLockKeys();
       localStorage.setItem('dt_pin_len', String(pinToTry.length));
-      data = { ...blankData(), ...decrypted };
+      let merged = { ...blankData(), ...decrypted };
+      try {
+        const cloudMerged = await pullCloudData(supabase, merged);
+        if (cloudMerged) merged = { ...blankData(), ...cloudMerged };
+      } catch {}
+      data = merged;
       password = pinToTry;
       setSessionPin(pinToTry);
       render();
@@ -1848,7 +2046,12 @@ function lockScreen(autoBio = false) {
     try {
       const res = await unlockWithBiometrics();
       detachLockKeys();
-      data = { ...blankData(), ...res.data };
+      let merged = { ...blankData(), ...res.data };
+      try {
+        const cloudMerged = await pullCloudData(supabase, merged);
+        if (cloudMerged) merged = { ...blankData(), ...cloudMerged };
+      } catch {}
+      data = merged;
       password = res.password;
       setSessionPin(res.password);
       render();
@@ -2147,7 +2350,7 @@ function installSwipeRefresh() {
     }
   }, { passive: true });
 
-  const handleTouchEnd = () => {
+  const handleTouchEnd = async () => {
     if (!mode || reloading) return;
     if (pull >= THRESHOLD) {
       reloading = true;
@@ -2157,8 +2360,13 @@ function installSwipeRefresh() {
         { duration: 650, iterations: Infinity }
       );
       if (navigator.vibrate) navigator.vibrate(15);
+      clearTimeout(cloudSyncTimer);
       save();
-      setTimeout(() => location.reload(), 180);
+      await Promise.race([
+        syncCloudNow(),
+        new Promise(resolve => setTimeout(resolve, 1500))
+      ]);
+      location.reload();
     } else {
       resetBadge();
     }
