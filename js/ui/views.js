@@ -232,7 +232,7 @@ export function dashboardView(ctx) {
     : (currencies[0]?.[0] || data.settings.currency || 'RUB');
   const primaryTotal = totals[primaryCurrency] || 0;
 
-const primaryAccounts = accounts.filter(a => a.currency === primaryCurrency);
+  const primaryAccounts = accounts.filter(a => a.currency === primaryCurrency);
 
   // Разбивка общего капитала по владельцам (в primaryCurrency)
   const ownerTotalsMap = new Map();
@@ -244,16 +244,20 @@ const primaryAccounts = accounts.filter(a => a.currency === primaryCurrency);
     ownerTotalsMap.set(oId, cur);
   }
 
-
   const ownerTotals = [...ownerTotalsMap.values()]
-    .map(o => ({
-      ...o,
-      personName: ownerName(o.ownerId),
-      pct: primaryTotal > 0 ? Math.round((o.total / primaryTotal) * 100) : 0
-    }))
+    .map(o => {
+      const personObj = (data.owners || []).find(p => p.id === o.ownerId);
+      const exactPct = primaryTotal > 0 ? (o.total / primaryTotal) * 100 : 0;
+      return {
+        ...o,
+        personName: ownerName(o.ownerId),
+        color: personObj?.color || '#38bdf8',
+        exactPct,
+        pct: Math.round(exactPct)
+      };
+    })
     .sort((a, b) => b.total - a.total);
 
-  
   const profitEndOfTerm = primaryAccounts.reduce((s, a) => s + accountCalc(a).netProfit, 0);
   const taxableInterest = primaryAccounts
     .filter(a => !(a.currency === 'RUB' && Number(a.rate || 0) <= 1))
@@ -290,12 +294,14 @@ const primaryAccounts = accounts.filter(a => a.currency === primaryCurrency);
   const bankStats = [...bankMap.values()]
     .map(b => {
       const perOwner = [...b.ownerMap.entries()].map(([oId, o]) => {
+        const personObj = (data.owners || []).find(p => p.id === oId);
         const remaining = ASV_INSURANCE_LIMIT - o.total;
         const exceeded = Math.max(0, o.total - ASV_INSURANCE_LIMIT);
         const pct = Math.min(100, Math.round((o.total / ASV_INSURANCE_LIMIT) * 100));
         return {
           ownerId: oId,
           personName: ownerName(oId),
+          personColor: personObj?.color || 'var(--accent)',
           totalRub: o.total,
           remaining,
           exceeded,
@@ -333,7 +339,7 @@ const primaryAccounts = accounts.filter(a => a.currency === primaryCurrency);
       <div class="section-head">
         <div>
           <h2>Распределение по банкам</h2>
-          <p>Лимит страхования АСВ 1 400 000 ₽ на каждого человека в банке</p>
+          <p>Лимит АСВ 1,4 млн ₽ на человека в банке</p>
         </div>
       </div>
       <div class="stacked-bar">
@@ -342,10 +348,11 @@ const primaryAccounts = accounts.filter(a => a.currency === primaryCurrency);
           return `<span style="width:${pct.toFixed(2)}%;background:${esc(b.color)}" title="${esc(b.name)}: ${pct.toFixed(1)}%"></span>`;
         }).join('')}
       </div>
-      <div class="legend-list" style="gap:10px">
+      <div class="legend-list">
         ${bankStats.map(b => {
           const pct = primaryTotal > 0 ? Math.round((b.sum / primaryTotal) * 100) : 0;
           const isNamedBank = b.id !== 'none' && primaryCurrency === 'RUB';
+          const showOwners = isNamedBank && b.perOwner && b.perOwner.length > 0;
           return `
             <div class="bank-legend-item" ${b.id !== 'none' ? `data-open-bank="${esc(b.id)}"` : ''}>
               <div class="legend-row">
@@ -354,16 +361,22 @@ const primaryAccounts = accounts.filter(a => a.currency === primaryCurrency);
                 <span class="muted small">${pct}%</span>
                 <b>${mask(formatMoney(b.sum, primaryCurrency))}</b>
               </div>
-              ${isNamedBank && b.perOwner && b.perOwner.length ? `
-                <div style="margin-top:6px;padding-left:21px;display:grid;gap:6px">
+              ${showOwners ? `
+                <div class="bank-owners-sublist">
                   ${b.perOwner.map(p => {
                     const col = p.exceeded > 0 ? 'var(--red)' : p.pct > 85 ? 'var(--yellow)' : 'var(--green)';
                     return `
-                      <div>
-                        <div class="row-between small" style="margin-bottom:3px">
-                          <span><b>${esc(p.personName)}</b> · ${mask(formatMoney(p.totalRub, 'RUB'))} / ${formatMoney(ASV_INSURANCE_LIMIT, 'RUB')}</span>
-                          <span class="${p.exceeded > 0 ? 'negative' : 'muted'}">
-                            ${p.exceeded > 0 ? `+${mask(formatMoney(p.exceeded, 'RUB'))}` : `осталось ${mask(formatMoney(p.remaining, 'RUB'))}`}
+                      <div class="bank-owner-subrow">
+                        <div class="bank-owner-subhead">
+                          <span class="bank-owner-label">
+                            <i class="color-dot" style="width:7px;height:7px;background:${esc(p.personColor)}"></i>
+                            <b>${esc(p.personName)}</b>
+                            <span class="muted">· ${mask(formatMoney(p.totalRub, 'RUB'))}</span>
+                          </span>
+                          <span class="bank-owner-limit ${p.exceeded > 0 ? 'negative' : 'muted'}">
+                            ${p.exceeded > 0
+                              ? `превышение +${mask(formatMoney(p.exceeded, 'RUB'))}`
+                              : `свободно ${mask(formatMoney(p.remaining, 'RUB'))}`}
                           </span>
                         </div>
                         <div class="progress" style="height:4px">
@@ -492,7 +505,7 @@ const primaryAccounts = accounts.filter(a => a.currency === primaryCurrency);
 
   return `
     <div class="hero-wallet">
-            <div class="hero-top">
+      <div class="hero-top">
         <div>
           <div class="hero-label">Общий капитал (без процентов) · ${primaryCurrency}</div>
           <div class="hero-balance">${mask(formatMoney(primaryTotal, primaryCurrency))}</div>
@@ -506,13 +519,23 @@ const primaryAccounts = accounts.filter(a => a.currency === primaryCurrency);
 
       ${ownerTotals.length > 1 ? `
         <div class="hero-owners">
-          ${ownerTotals.map(o => `
-            <div class="hero-owner-row">
-              <span class="hero-owner-name">${esc(o.personName)}</span>
-              <span class="hero-owner-sum">${mask(formatMoney(o.total, primaryCurrency))}</span>
-              <span class="hero-owner-pct">${o.pct}%</span>
-            </div>
-          `).join('')}
+          <div class="hero-owners-bar">
+            ${ownerTotals.map((o, idx) => `
+              <span style="width:${Math.max(o.exactPct, 4).toFixed(2)}%;opacity:${Math.max(0.45, 1 - idx * 0.22)}" title="${esc(o.personName)}: ${o.pct}%"></span>
+            `).join('')}
+          </div>
+          <div class="hero-owners-grid">
+            ${ownerTotals.map(o => `
+              <div class="hero-owner-chip" data-open-person="${esc(o.ownerId)}" role="button" tabindex="0">
+                <div class="hero-owner-chip-top">
+                  <span class="hero-owner-dot" style="background:${esc(o.color)}"></span>
+                  <span class="hero-owner-name">${esc(o.personName)}</span>
+                  <span class="hero-owner-pct">${o.pct}%</span>
+                </div>
+                <div class="hero-owner-sum">${mask(formatMoney(o.total, primaryCurrency))}</div>
+              </div>
+            `).join('')}
+          </div>
         </div>
       ` : ''}
 
@@ -1197,7 +1220,7 @@ export function settingsView(ctx) {
         <button type="button" class="primary" data-action="export">Экспорт JSON</button>
         <button type="button" class="import-replace" data-action="import-replace">Импорт · заменить</button>
         <button type="button" class="import-merge" data-action="import-merge">Импорт · объединить</button>
-        <button type="button" data-action="export-csv">Экспорт CSV</button>
+        <button type="button" class="export-csv" data-action="export-csv">Экспорт CSV</button>
       </div>
       <p class="footer-note">
         Последний бэкап: ${s.lastBackupAt ? formatDate(s.lastBackupAt.slice(0, 10)) : 'не создан'} · Записей в журнале: ${(s.backupLog || []).length}
