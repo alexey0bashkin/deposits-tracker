@@ -136,6 +136,7 @@ let data = null,
   hideBalances = localStorage.getItem('dt_hide_balances') === '1',
   isAuthenticating = false,
   isSigningOut = false,
+  isPullingCloud = false,
   lockKeyHandler = null;
 
 let cloudSyncPromise = Promise.resolve();
@@ -148,6 +149,43 @@ function syncCloudNow() {
     .then(() => pushCloudData(supabase, snapshot))
     .catch(err => toast(err.message || 'Ошибка синхронизации с облаком'));
   return cloudSyncPromise;
+}
+
+async function pullCloudChanges(silent = true) {
+  if (!data || !cloudUser || isPullingCloud || isAuthenticating || isSigningOut) return false;
+  if (modalStack.length > 0) return false;
+
+  isPullingCloud = true;
+  try {
+    const beforeIso = data?.settings?.updatedAt || '';
+    const merged = await pullCloudData(supabase, data);
+    if (!merged) return false;
+
+    const nextData = { ...blankData(), ...merged };
+    const afterIso = nextData?.settings?.updatedAt || '';
+    const changed = JSON.stringify(nextData) !== JSON.stringify(data);
+
+    if (changed) {
+      data = nextData;
+      if (!data.settings.updatedAt) {
+        data.settings.updatedAt = afterIso || beforeIso || new Date().toISOString();
+      }
+      if (password) {
+        try {
+          await writeVault(await encryptData(data, password));
+        } catch {}
+      }
+      render();
+      if (!silent) toast('Данные обновлены из облака');
+      return true;
+    }
+    return false;
+  } catch (err) {
+    if (!silent) toast(err.message || 'Не удалось обновить данные из облака');
+    return false;
+  } finally {
+    isPullingCloud = false;
+  }
 }
 
 function save() {
@@ -440,7 +478,7 @@ function openProfileModal() {
             </button>
           </div>
           <div class="muted small" id="profile-sync-time" style="margin-top:6px">
-            ${data?.settings?.updatedAt ? `Обновлено: ${esc(formatBackupDateTime(data.settings.updatedAt))}` : 'Мгновенная синхронизация включена'}
+            ${data?.settings?.updatedAt ? `Обновлено: ${esc(formatBackupDateTime(data.settings.updatedAt))}` : 'Автосинхронизация включена'}
           </div>
         </div>
 
@@ -2319,9 +2357,20 @@ function installGlobal() {
         lockScreen(true);
       } else {
         scheduleLock();
+        pullCloudChanges(true);
       }
     }
   });
+  window.addEventListener('focus', () => {
+    if (data && cloudUser && !document.hidden && !isAuthenticating && !isSigningOut) {
+      pullCloudChanges(true);
+    }
+  });
+  setInterval(() => {
+    if (data && cloudUser && !document.hidden && !isAuthenticating && !isSigningOut) {
+      pullCloudChanges(true);
+    }
+  }, 25000);
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
     if (data?.settings.theme === 'auto') applyTheme('auto');
   });
