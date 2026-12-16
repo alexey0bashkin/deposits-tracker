@@ -1622,6 +1622,30 @@ async function action(act, id, el = null) {
       });
       break;
   }
+  case 'delete-account': {
+      const a = data.accounts.find(x => x.id === id);
+      if (!a) break;
+      const txCount = (data.transactions || []).filter(t => t.accountId === id).length;
+      confirmModal({
+        title: 'Удалить вклад или счёт?',
+        message: `«${a.name}» будет удалён без возможности восстановления.`,
+        details: txCount
+          ? `Также будут удалены связанные операции (${txCount}) и записи истории по этому счёту.`
+          : 'Связанные записи истории по этому счёту также будут удалены.',
+        confirmLabel: 'Удалить',
+        danger: true,
+        onConfirm: async () => {
+          data.accounts = data.accounts.filter(x => x.id !== id);
+          data.transactions = (data.transactions || []).filter(t => t.accountId !== id);
+          data.history = (data.history || []).filter(h => h.accountId !== id);
+          data.calendarEvents = (data.calendarEvents || []).filter(ev => ev.accountId !== id);
+          closeModal(true);
+          await persist();
+          toast('Вклад удалён');
+        }
+      });
+      break;
+    }
 }
 
 function detachLockKeys() {
