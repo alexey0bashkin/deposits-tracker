@@ -30,10 +30,11 @@ import {
 } from './core/utils.js';
 import {
   appLogoSVG, navItems, renderKeypadHTML, closeAllDropdowns,
-  enhanceSelects, bindModalGestures
+  enhanceSelects, bindModalGestures, bindPasswordToggles, renderPasswordToggleBtn
 } from './ui/components.js';
 import {
-  dashboardView, accountsView, banksView, historyView, calendarView, settingsView
+  dashboardView, accountsView, peopleView, personDetailView,
+  banksView, historyView, calendarView, settingsView
 } from './ui/views.js';
 import { createModalController } from './ui/modals.js';
 
@@ -78,6 +79,7 @@ function extractBackupMeta(parsed, fileName = '') {
   const exportedIso = parsed?.exportedAt || d?.settings?.lastBackupAt || d?.settings?.updatedAt || '';
   const exportedText = formatBackupDateTime(exportedIso);
   const banksCount = (d.banks || []).length;
+  const ownersCount = (d.owners || []).length;
   const accountsCount = (d.accounts || []).length;
   const txCount = (d.transactions || []).length;
 
@@ -89,9 +91,10 @@ function extractBackupMeta(parsed, fileName = '') {
     exportedIso,
     exportedText,
     banksCount,
+    ownersCount,
     accountsCount,
     txCount,
-    statsText: `банков: ${banksCount}, счетов: ${accountsCount}, операций: ${txCount}`
+    statsText: `людей: ${ownersCount}, банков: ${banksCount}, счетов: ${accountsCount}, операций: ${txCount}`
   };
 }
 
@@ -118,9 +121,11 @@ let data = null,
   cloudUser = null,
   isRecoveryMode = false,
   page = 'dashboard',
+  selectedPersonId = null,
   modalStack = [],
   searchTerm = '',
   filterType = 'all',
+  filterOwner = 'all',
   sortBy = 'balanceDesc',
   bankSearchTerm = '',
   bankSortBy = 'balanceDesc',
@@ -140,6 +145,29 @@ let data = null,
   lockKeyHandler = null;
 
 let cloudSyncPromise = Promise.resolve();
+
+function normalizeStateData(raw) {
+  const base = { ...blankData(), ...(raw || {}) };
+  base.owners ??= [];
+  if (!base.owners.length) {
+    const pName = String(base.settings?.profile?.name || '').trim() || 'Я';
+    base.owners.push({
+      id: 'default_owner',
+      name: pName,
+      color: base.settings?.profile?.color || '#2563eb',
+      comment: '',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+  }
+  const validOwnerIds = new Set(base.owners.map(o => o.id));
+  const fallbackOwnerId = base.owners[0].id;
+  base.accounts = (base.accounts || []).map(acc => ({
+    ...acc,
+    ownerId: acc.ownerId && validOwnerIds.has(acc.ownerId) ? acc.ownerId : fallbackOwnerId
+  }));
+  return base;
+}
 
 function syncCloudNow() {
   if (!data || !cloudUser) return Promise.resolve();
@@ -161,7 +189,7 @@ async function pullCloudChanges(silent = true) {
     const merged = await pullCloudData(supabase, data);
     if (!merged) return false;
 
-    const nextData = { ...blankData(), ...merged };
+    const nextData = normalizeStateData(merged);
     const afterIso = nextData?.settings?.updatedAt || '';
     const changed = JSON.stringify(nextData) !== JSON.stringify(data);
 
@@ -190,6 +218,7 @@ async function pullCloudChanges(silent = true) {
 
 function save() {
   if (!data) return;
+  data = normalizeStateData(data);
   data.settings.updatedAt = new Date().toISOString();
   if (password) {
     encryptData(data, password).then(writeVault).catch(e => toast(e.message));
@@ -303,16 +332,25 @@ function renderAuthScreen(initialMode = 'login') {
 
             ${(isLogin || isSignup) ? `
               <label class="wide">Пароль (минимум 6 символов)
-                <input id="auth-password" name="password" type="password" autocomplete="${isLogin ? 'current-password' : 'new-password'}" minlength="6" required placeholder="••••••••">
+                <div class="password-field-wrap">
+                  <input id="auth-password" name="password" type="password" autocomplete="${isLogin ? 'current-password' : 'new-password'}" minlength="6" required placeholder="••••••••">
+                  ${renderPasswordToggleBtn('auth-password')}
+                </div>
               </label>
             ` : ''}
 
             ${isNewPass ? `
               <label class="wide">Новый пароль (минимум 6 символов)
-                <input id="auth-new-password" name="newPassword" type="password" autocomplete="new-password" minlength="6" required placeholder="••••••••">
+                <div class="password-field-wrap">
+                  <input id="auth-new-password" name="newPassword" type="password" autocomplete="new-password" minlength="6" required placeholder="••••••••">
+                  ${renderPasswordToggleBtn('auth-new-password')}
+                </div>
               </label>
               <label class="wide">Повторите новый пароль
-                <input id="auth-confirm-password" name="confirmPassword" type="password" autocomplete="new-password" minlength="6" required placeholder="••••••••">
+                <div class="password-field-wrap">
+                  <input id="auth-confirm-password" name="confirmPassword" type="password" autocomplete="new-password" minlength="6" required placeholder="••••••••">
+                  ${renderPasswordToggleBtn('auth-confirm-password')}
+                </div>
               </label>
             ` : ''}
 
@@ -331,6 +369,8 @@ function renderAuthScreen(initialMode = 'login') {
         </div>
       </div>
     `;
+
+    bindPasswordToggles(app);
 
     $$('[data-auth-mode]').forEach(btn => {
       btn.onclick = () => {
@@ -414,7 +454,7 @@ async function afterAuthenticated(initialName = '') {
   }
 
   const loaded = await pullCloudData(supabase, localCandidate);
-  data = { ...blankData(), ...(loaded || localCandidate || {}) };
+  data = normalizeStateData(loaded || localCandidate || {});
 
   if (initialName && !data.settings?.profile?.name) {
     data.settings.profile = {
@@ -423,6 +463,8 @@ async function afterAuthenticated(initialName = '') {
       color: data.settings?.profile?.color || '#2563eb',
       updatedAt: new Date().toISOString()
     };
+    const defaultOwner = data.owners.find(o => o.id === 'default_owner');
+    if (defaultOwner) defaultOwner.name = initialName;
   }
 
   if (password) {
@@ -468,6 +510,13 @@ function openProfileModal() {
             `).join('')}
           </div>
           <input type="hidden" id="profile-color-input" name="color" value="${esc(profile.color)}">
+        </div>
+
+        <div class="wide" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border)">
+          <label style="margin-bottom:8px;display:block">Пароль аккаунта</label>
+          <button type="button" id="profile-change-password-btn" style="width:100%;justify-content:center">
+            Сменить пароль аккаунта
+          </button>
         </div>
 
         <div class="wide" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border)">
@@ -527,14 +576,17 @@ function openProfileModal() {
     };
   });
 
-  // Кнопка синхронизации в профиле не выходит из аккаунта
+  $('#profile-change-password-btn').onclick = () => {
+    modals.openAccountPasswordModal();
+  };
+
   $('#profile-cloud-sync-btn').onclick = async () => {
     const btn = $('#profile-cloud-sync-btn');
     if (btn) btn.disabled = true;
     try {
       const merged = await pullCloudData(supabase, data);
       if (merged) {
-        data = { ...blankData(), ...merged };
+        data = normalizeStateData(merged);
         data.settings.updatedAt = new Date().toISOString();
         if (password) {
           await writeVault(await encryptData(data, password));
@@ -611,6 +663,11 @@ function bankName(id) {
   return data.banks.find(b => b.id === id)?.name || 'Без банка';
 }
 
+function ownerName(id) {
+  const owners = data?.owners || [];
+  return owners.find(o => o.id === id)?.name || owners[0]?.name || 'Без владельца';
+}
+
 function activeTaxLimit(year = new Date().getFullYear()) {
   const raw = Number(data?.settings?.taxLimit);
   const custom = raw === 150000000 ? 0 : raw;
@@ -625,12 +682,14 @@ function activeAccounts() {
   return data.accounts.filter(a => a.status === 'active');
 }
 
-function generateAccountMeta(type, bankId, endDate, rate) {
+function generateAccountMeta(type, bankId, endDate, rate, ownerId = '') {
   const typeLabel = TYPE_NAMES[type] || 'Вклад';
   const bank = data.banks.find(b => b.id === bankId);
+  const owner = (data.owners || []).find(o => o.id === ownerId);
   const name = bank ? `${typeLabel} · ${bank.name}` : typeLabel;
 
   const tags = [typeLabel.toLowerCase()];
+  if (owner?.name) tags.push(owner.name.toLowerCase());
   if (bank?.name) tags.push(bank.name.toLowerCase());
   if (endDate) tags.push(endDate.slice(0, 4));
   if (Number(rate) >= 18) tags.push('высокая ставка');
@@ -645,6 +704,7 @@ function collectAllCalendarEvents() {
   const items = [];
   for (const a of activeAccounts()) {
     const bName = bankName(a.bankId);
+    const pName = ownerName(a.ownerId);
     const calc = accountCalc(a);
     if (a.endDate) {
       items.push({
@@ -652,6 +712,8 @@ function collectAllCalendarEvents() {
         account: a,
         accountId: a.id,
         accountName: a.name,
+        ownerId: a.ownerId || '',
+        ownerName: pName,
         bankId: a.bankId || '',
         bankName: bName,
         type: 'end_date',
@@ -669,6 +731,8 @@ function collectAllCalendarEvents() {
         account: a,
         accountId: a.id,
         accountName: a.name,
+        ownerId: a.ownerId || '',
+        ownerName: pName,
         bankId: a.bankId || '',
         bankName: bName,
         type: 'interest_payment',
@@ -705,461 +769,6 @@ function markCalendarOutdated(accountId) {
       date = e.type === 'end_date' ? a?.endDate : a?.nextInterestDate;
     if (date !== e.date) e.status = 'outdated';
   }
-}
-
-function normalizeSearchText(val) {
-  return String(val ?? '')
-    .toLowerCase()
-    .replace(/ё/g, 'е')
-    .replace(/\u00a0/g, ' ')
-    .trim();
-}
-
-function buildSearchTokens(query) {
-  return normalizeSearchText(query).split(/\s+/).filter(Boolean);
-}
-
-function matchesSearchIndex(indexText, query) {
-  const tokens = buildSearchTokens(query);
-  if (!tokens.length) return true;
-  const hay = normalizeSearchText(indexText);
-  const compactHay = hay.replace(/[\s\u00a0]+/g, '');
-  return tokens.every(tok => {
-    if (hay.includes(tok)) return true;
-    const numTok = tok.replace(/,/g, '.');
-    if (numTok !== tok && hay.includes(numTok)) return true;
-    const digits = tok.replace(/[^\d.,]/g, '').replace(/,/g, '.');
-    if (digits.length >= 2 && compactHay.includes(digits)) return true;
-    return false;
-  });
-}
-
-function currencyAliases(curr) {
-  const map = {
-    RUB: 'rub руб рублей ₽',
-    USD: 'usd доллар долларов $',
-    EUR: 'eur евро €',
-    CNY: 'cny юань юаней ¥'
-  };
-  return map[curr] || String(curr || '');
-}
-
-function dateVariants(isoDate) {
-  if (!isoDate || typeof isoDate !== 'string') return '';
-  const parts = isoDate.slice(0, 10).split('-');
-  if (parts.length !== 3) return isoDate;
-  return `${isoDate} ${parts[2]}.${parts[1]}.${parts[0]} ${formatDate(isoDate)}`;
-}
-
-function amountVariants(cents, currency = 'RUB') {
-  const num = Number(cents || 0) / 100;
-  const fixed2 = num.toFixed(2);
-  const intPart = Math.round(num);
-  const formatted = formatMoney(cents, currency);
-  return `${formatted} ${fixed2} ${fixed2.replace('.', ',')} ${intPart} ${String(intPart).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')}`;
-}
-
-function buildAccountSearchIndex(a) {
-  if (!a) return '';
-  const calc = accountCalc(a);
-  const bObj = data.banks.find(b => b.id === a.bankId);
-  const statusLabels = {
-    active: 'активный действующий',
-    closed: 'закрытый закрыт',
-    archived: 'архивный архив'
-  };
-  const payLabels = {
-    end: 'в конце срока',
-    monthly: 'ежемесячно каждый месяц',
-    quarterly: 'ежеквартально раз в квартал',
-    yearly: 'ежегодно раз в год',
-    daily: 'ежедневно'
-  };
-  const accTxs = (data.transactions || []).filter(t => t.accountId === a.id);
-  const accHist = (data.history || []).filter(h => h.accountId === a.id);
-
-  return [
-    a.name,
-    bObj?.name || 'без банка',
-    bObj?.note || bObj?.comment || '',
-    a.type,
-    TYPE_NAMES[a.type] || '',
-    a.tags,
-    a.note,
-    a.comment,
-    a.description,
-    a.currency,
-    currencyAliases(a.currency),
-    `${a.rate} ${a.rate}% ${String(a.rate).replace('.', ',')}%`,
-    amountVariants(calc.principalBalance, a.currency),
-    amountVariants(calc.finalBalance, a.currency),
-    amountVariants(calc.netProfit, a.currency),
-    amountVariants(a.initialAmount, a.currency),
-    dateVariants(a.startDate),
-    dateVariants(a.endDate),
-    dateVariants(a.nextInterestDate),
-    dateVariants(a.closedAt),
-    statusLabels[a.status] || a.status,
-    payLabels[a.interestPayment] || a.interestPayment,
-    a.capitalization ? 'капитализация с капитализацией' : 'без капитализации',
-    a.replenishable ? 'пополняемый с пополнением' : '',
-    a.withdrawable ? 'со снятием частичное снятие' : '',
-    ...accTxs.map(t => `${t.comment || ''} ${t.note || ''} ${amountVariants(t.amount, a.currency)} ${dateVariants(t.date)}`),
-    ...accHist.map(h => `${h.comment || ''} ${dateVariants(h.date)}`)
-  ].join(' ');
-}
-
-function buildBankSearchIndex(b) {
-  if (!b) return '';
-  const bankAccs = (data.accounts || []).filter(a => a.bankId === b.id);
-  const totalCents = bankAccs
-    .filter(a => a.status === 'active')
-    .reduce((sum, a) => sum + accountCalc(a).principalBalance, 0);
-
-  return [
-    b.name,
-    b.note,
-    b.comment,
-    b.description,
-    b.tags,
-    amountVariants(totalCents, 'RUB'),
-    `${bankAccs.length} счетов вкладов`,
-    ...bankAccs.map(a => `${a.name} ${a.tags || ''} ${a.note || ''} ${a.comment || ''} ${a.rate}%`)
-  ].join(' ');
-}
-
-function buildCalendarEventSearchIndex(ev) {
-  if (!ev) return '';
-  const accIndex = ev.account ? buildAccountSearchIndex(ev.account) : '';
-  return [
-    ev.title,
-    ev.typeLabel,
-    ev.accountName,
-    ev.bankName,
-    ev.amountText,
-    `${ev.rate} ${ev.rate}%`,
-    dateVariants(ev.date),
-    accIndex
-  ].join(' ');
-}
-
-function filterAccountsForContext(ctx) {
-  const q = ctx.searchTerm || '';
-  const type = ctx.filterType || 'all';
-  const sort = ctx.sortBy || 'balanceDesc';
-
-  let list = (ctx.data?.accounts || []).filter(a => {
-    if (type !== 'all') {
-      if (type === 'active' || type === 'closed' || type === 'archived') {
-        if (a.status !== type) return false;
-      } else if (a.type !== type) {
-        return false;
-      }
-    }
-    return matchesSearchIndex(buildAccountSearchIndex(a), q);
-  });
-
-  list = [...list].sort((a, b) => {
-    const ca = accountCalc(a);
-    const cb = accountCalc(b);
-    if (sort === 'balanceDesc') return cb.principalBalance - ca.principalBalance;
-    if (sort === 'balanceAsc') return ca.principalBalance - cb.principalBalance;
-    if (sort === 'rateDesc') return Number(b.rate || 0) - Number(a.rate || 0);
-    if (sort === 'rateAsc') return Number(a.rate || 0) - Number(b.rate || 0);
-    if (sort === 'endDateAsc') return (a.endDate || '9999-12-31').localeCompare(b.endDate || '9999-12-31');
-    if (sort === 'nameAsc') return String(a.name || '').localeCompare(String(b.name || ''), 'ru');
-    return 0;
-  });
-
-  return list;
-}
-
-function filterBanksForContext(ctx) {
-  const q = ctx.bankSearchTerm || '';
-  const sort = ctx.bankSortBy || 'balanceDesc';
-
-  const bankTotal = b =>
-    (ctx.data?.accounts || [])
-      .filter(a => a.bankId === b.id && a.status === 'active')
-      .reduce((s, a) => s + accountCalc(a).principalBalance, 0);
-
-  return (ctx.data?.banks || [])
-    .filter(b => matchesSearchIndex(buildBankSearchIndex(b), q))
-    .sort((a, b) => {
-      if (sort === 'balanceDesc') return bankTotal(b) - bankTotal(a);
-      if (sort === 'balanceAsc') return bankTotal(a) - bankTotal(b);
-      if (sort === 'nameAsc') return String(a.name || '').localeCompare(String(b.name || ''), 'ru');
-      return 0;
-    });
-}
-
-function renderFilteredFallbackCards(items, kind) {
-  if (!items.length) {
-    return `
-      <div class="empty">
-        <div class="emoji">🔍</div>
-        <strong>Ничего не найдено</strong>
-        <p>Попробуйте изменить запрос или сбросить фильтры.</p>
-      </div>
-    `;
-  }
-
-  if (kind === 'accounts') {
-    if (viewMode === 'list') {
-      return `
-        <div class="acc-rows-list">
-          ${items.map(a => {
-            const c = accountCalc(a);
-            const b = data.banks.find(x => x.id === a.bankId);
-            const accent = b?.color || '#3390ec';
-            const sumStr = hideBalances ? '••••••' : formatMoney(c.principalBalance, a.currency);
-            return `
-              <div class="acc-row" data-account="${esc(a.id)}" style="--bank-accent:${esc(accent)}">
-                <div class="acc-row-main">
-                  <div class="acc-row-info">
-                    <div class="acc-row-title-line">
-                      <strong>${esc(a.name)}</strong>
-                      <span class="pill blue">${esc(a.rate)}%</span>
-                    </div>
-                    <small>${esc(b?.name || 'Без банка')} · ${esc(TYPE_NAMES[a.type] || 'Вклад')}${a.endDate ? ` · до ${esc(formatDate(a.endDate))}` : ''}</small>
-                  </div>
-                </div>
-                <div class="acc-row-right">
-                  <div class="acc-row-money">
-                    <b>${esc(sumStr)}</b>
-                    <span class="small positive">${hideBalances ? '••••' : `+${esc(formatMoney(c.netProfit, a.currency))}`}</span>
-                  </div>
-                </div>
-              </div>
-            `;
-          }).join('')}
-        </div>
-      `;
-    }
-
-    return `
-      <div class="acc-cards-grid">
-        ${items.map(a => {
-          const c = accountCalc(a);
-          const b = data.banks.find(x => x.id === a.bankId);
-          const accent = b?.color || '#3390ec';
-          const sumStr = hideBalances ? '••••••' : formatMoney(c.principalBalance, a.currency);
-          const profitStr = hideBalances ? '••••' : `+${formatMoney(c.netProfit, a.currency)}`;
-          const tags = String(a.tags || '').split(',').map(t => t.trim()).filter(Boolean);
-          return `
-            <div class="acc-card" data-account="${esc(a.id)}" style="--bank-accent:${esc(accent)}">
-              <div class="acc-card-stripe"></div>
-              <div class="acc-card-head">
-                <div class="acc-card-bank">
-                  <span class="color-dot" style="background:${esc(accent)}"></span>
-                  <span>${esc(b?.name || 'Без банка')}</span>
-                </div>
-                <span class="pill">${esc(TYPE_NAMES[a.type] || 'Вклад')}</span>
-              </div>
-              <div class="acc-card-title">${esc(a.name)}</div>
-              <div class="acc-card-money">
-                <div class="acc-card-sum">${esc(sumStr)}</div>
-                <div class="acc-card-rate">${esc(a.rate)}%</div>
-              </div>
-              <div class="acc-card-term">
-                Открыт ${esc(formatDate(a.startDate))}${a.endDate ? ` · До ${esc(formatDate(a.endDate))}` : ''}
-              </div>
-              ${tags.length ? `<div class="acc-card-tags">${tags.map(t => `<span class="tag">#${esc(t)}</span>`).join('')}</div>` : ''}
-              <div class="acc-card-meta">
-                <span>Доход к сроку</span>
-                <span class="positive">${esc(profitStr)}</span>
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    `;
-  }
-
-  if (kind === 'banks') {
-    return `
-      <div class="bank-cards-grid">
-        ${items.map(b => {
-          const bankAccs = (data.accounts || []).filter(a => a.bankId === b.id && a.status === 'active');
-          const total = bankAccs.reduce((s, a) => s + accountCalc(a).principalBalance, 0);
-          const initial = (Array.from(b.name || 'Б')[0] || 'Б').toUpperCase();
-          return `
-            <div class="bank-card" data-open-bank="${esc(b.id)}">
-              <div class="bank-card-top">
-                <div class="bank-avatar" style="background:${esc(b.color || '#2563eb')}">${esc(initial)}</div>
-                <div class="bank-card-info">
-                  <strong>${esc(b.name)}</strong>
-                  <small>Активных счетов: ${bankAccs.length} · ${hideBalances ? '••••••' : esc(formatMoney(total, 'RUB'))}</small>
-                </div>
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    `;
-  }
-
-  return '';
-}
-
-function applyUniversalSearch(html, ctx) {
-  const activeQuery =
-    page === 'accounts' ? searchTerm :
-    page === 'banks' ? bankSearchTerm :
-    page === 'calendar' ? calSearchTerm : '';
-
-  if (!activeQuery || !activeQuery.trim()) return html;
-
-  const tpl = document.createElement('template');
-  tpl.innerHTML = html;
-
-  if (page === 'accounts') {
-    const allowedIds = new Set(filterAccountsForContext(ctx).map(a => a.id));
-    const domNodes = tpl.content.querySelectorAll('[data-account]');
-    if (domNodes.length) {
-      let visibleCount = 0;
-      domNodes.forEach(node => {
-        if (allowedIds.has(node.dataset.account)) {
-          visibleCount++;
-        } else {
-          node.remove();
-        }
-      });
-      if (visibleCount === 0) {
-        const container = tpl.content.querySelector('.acc-cards-grid, .acc-rows-list') || tpl.content.querySelector('.card:last-of-type');
-        if (container) {
-          container.innerHTML = `
-            <div class="empty" style="grid-column:1/-1">
-              <div class="emoji">🔍</div>
-              <strong>Ничего не найдено</strong>
-              <p>По запросу «${esc(activeQuery.trim())}» совпадений не найдено.</p>
-            </div>
-          `;
-        }
-      }
-    } else {
-      const matched = filterAccountsForContext(ctx);
-      const emptyEl = tpl.content.querySelector('.empty');
-      if (emptyEl && matched.length) {
-        emptyEl.outerHTML = renderFilteredFallbackCards(matched, 'accounts');
-      }
-    }
-  } else if (page === 'banks') {
-    const allowedIds = new Set(filterBanksForContext(ctx).map(b => b.id));
-    const domNodes = tpl.content.querySelectorAll('[data-open-bank]');
-    if (domNodes.length) {
-      let visibleCount = 0;
-      domNodes.forEach(node => {
-        if (allowedIds.has(node.dataset.openBank)) {
-          visibleCount++;
-        } else {
-          node.remove();
-        }
-      });
-      if (visibleCount === 0) {
-        const container = tpl.content.querySelector('.bank-cards-grid, .bank-rows-list') || tpl.content.querySelector('.card:last-of-type');
-        if (container) {
-          container.innerHTML = `
-            <div class="empty" style="grid-column:1/-1">
-              <div class="emoji">🔍</div>
-              <strong>Ничего не найдено</strong>
-              <p>По запросу «${esc(activeQuery.trim())}» банков не найдено.</p>
-            </div>
-          `;
-        }
-      }
-    } else {
-      const matched = filterBanksForContext(ctx);
-      const emptyEl = tpl.content.querySelector('.empty');
-      if (emptyEl && matched.length) {
-        emptyEl.outerHTML = renderFilteredFallbackCards(matched, 'banks');
-      }
-    }
-  } else if (page === 'calendar') {
-    const allEvs = collectAllCalendarEvents();
-    const allowedAccIds = new Set(
-      allEvs
-        .filter(ev => matchesSearchIndex(buildCalendarEventSearchIndex(ev), activeQuery))
-        .map(ev => ev.accountId)
-    );
-    const eventNodes = tpl.content.querySelectorAll('.event[data-account], .timeline-item[data-account]');
-    if (eventNodes.length) {
-      let visibleCount = 0;
-      eventNodes.forEach(node => {
-        if (allowedAccIds.has(node.dataset.account)) {
-          visibleCount++;
-        } else {
-          node.remove();
-        }
-      });
-      if (visibleCount === 0) {
-        const listEl = tpl.content.querySelector('.event-list, .timeline');
-        if (listEl) {
-          listEl.innerHTML = `
-            <div class="empty">
-              <div class="emoji">🔍</div>
-              <strong>Событий не найдено</strong>
-              <p>По запросу «${esc(activeQuery.trim())}» совпадений нет.</p>
-            </div>
-          `;
-        }
-      }
-    }
-  }
-
-  return tpl.innerHTML;
-}
-
-function enhanceSearchInputs() {
-  const inputs = $$('.toolbar input[type="search"], .toolbar input[type="text"], #search, #bank-search, #cal-search');
-  const seen = new Set();
-
-  inputs.forEach(input => {
-    if (!input || seen.has(input)) return;
-    seen.add(input);
-
-    let wrap = input.closest('.search-field-wrap');
-    if (!wrap) {
-      wrap = document.createElement('div');
-      wrap.className = 'search-field-wrap';
-      input.parentNode.insertBefore(wrap, input);
-      wrap.appendChild(input);
-    }
-
-    let clearBtn = wrap.querySelector('.search-clear-btn');
-    if (!clearBtn) {
-      clearBtn = document.createElement('button');
-      clearBtn.type = 'button';
-      clearBtn.className = 'search-clear-btn';
-      clearBtn.setAttribute('aria-label', 'Очистить поиск');
-      clearBtn.title = 'Очистить';
-      clearBtn.innerHTML = `
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
-          <path d="M18 6 6 18M6 6l12 12"/>
-        </svg>
-      `;
-      wrap.appendChild(clearBtn);
-    }
-
-    const syncClearVisibility = () => {
-      clearBtn.classList.toggle('visible', Boolean(input.value));
-    };
-
-    syncClearVisibility();
-    input.addEventListener('input', syncClearVisibility);
-
-    clearBtn.onclick = e => {
-      e.preventDefault();
-      e.stopPropagation();
-      input.value = '';
-      if (input.id === 'search') searchTerm = '';
-      else if (input.id === 'bank-search') bankSearchTerm = '';
-      else if (input.id === 'cal-search') calSearchTerm = '';
-      render();
-      const restored = input.id ? document.getElementById(input.id) : null;
-      restored?.focus();
-    };
-  });
 }
 
 function openModal(title, body, submitLabel = 'Сохранить', onRestore = null) {
@@ -1227,17 +836,21 @@ function confirmModal({ title, message, details = '', confirmLabel = 'Подтв
 }
 
 function getContext() {
+  const activePerson = (data?.owners || []).find(o => o.id === selectedPersonId) || data?.owners?.[0] || null;
   return {
     data,
+    supabase,
     cloudUser,
     profile: getProfileInfo(),
     hideBalances,
     viewMode,
     filterType,
+    filterOwner,
     searchTerm,
     sortBy,
     bankSearchTerm,
     bankSortBy,
+    selectedPersonId: activePerson?.id || null,
     calMonth,
     calSelectedDate,
     calSearchTerm,
@@ -1247,7 +860,9 @@ function getContext() {
     save,
     log,
     persist,
+    render,
     bankName,
+    ownerName,
     activeTaxLimit,
     accountCalc,
     activeAccounts,
@@ -1264,10 +879,13 @@ function getContext() {
 
 const modals = createModalController({
   get data() { return data; },
+  get supabase() { return supabase; },
   get hideBalances() { return hideBalances; },
   save,
   log,
+  render,
   bankName,
+  ownerName,
   accountCalc,
   generateAccountMeta,
   markCalendarOutdated,
@@ -1277,11 +895,16 @@ const modals = createModalController({
 
 function render() {
   if (!data) return;
+  data = normalizeStateData(data);
   const app = $('#app');
+
+  const activePersonObj = (data.owners || []).find(o => o.id === selectedPersonId) || data.owners?.[0] || null;
 
   const headerMeta = {
     dashboard: { title: 'Обзор', eyebrow: 'Сводка портфеля' },
     accounts: { title: 'Счета и вклады', eyebrow: 'Управление активами' },
+    people: { title: 'Люди', eyebrow: 'Владельцы и лимиты' },
+    person: { title: activePersonObj?.name || 'Человек', eyebrow: 'Профиль пользователя' },
     banks: { title: 'Банки', eyebrow: 'Страхование и лимиты' },
     history: { title: 'История', eyebrow: 'Хронология событий' },
     calendar: { title: 'Календарь', eyebrow: 'Напоминания и даты' },
@@ -1291,6 +914,8 @@ function render() {
   const views = {
     dashboard: dashboardView,
     accounts: accountsView,
+    people: peopleView,
+    person: personDetailView,
     banks: banksView,
     history: historyView,
     calendar: calendarView,
@@ -1305,28 +930,30 @@ function render() {
   const profile = getProfileInfo();
   const ctx = getContext();
 
-  const activeIdx = Math.max(0, navItems.findIndex(([id]) => id === page));
+  const navPageForActive = page === 'person' ? 'people' : page;
+  const activeIdx = Math.max(0, navItems.findIndex(([id]) => id === navPageForActive));
 
   const sidebarNavHTML = navItems
     .map(([id, icon, label]) => `
-      <button type="button" data-page="${id}" class="${page === id ? 'active' : ''}">
+      <button type="button" data-page="${id}" class="${navPageForActive === id ? 'active' : ''}">
         <span class="navicon">${icon}</span>
         ${label}
       </button>
     `)
     .join('');
 
-  const mobileNavHTML = navItems
+  const mobileNavItems = navItems.filter(([id]) => id !== 'history');
+  const mobileActiveIdx = Math.max(0, mobileNavItems.findIndex(([id]) => id === navPageForActive));
+  const mobileNavHTML = mobileNavItems
     .map(([id, icon, label]) => `
-      <button type="button" data-page="${id}" class="${page === id ? 'active' : ''}">
+      <button type="button" data-page="${id}" class="${navPageForActive === id ? 'active' : ''}">
         <span class="m-icon">${icon}</span>
         <span class="m-label">${label}</span>
       </button>
     `)
     .join('');
 
-  const rawViewHTML = (views[page] || dashboardView)(ctx);
-  const viewHTML = applyUniversalSearch(rawViewHTML, ctx);
+  const viewHTML = (views[page] || dashboardView)(ctx);
 
   app.innerHTML = `
     <div class="shell">
@@ -1356,7 +983,7 @@ function render() {
           <div class="topbar-title-group">
             <div class="topbar-heading">
               <span class="topbar-eyebrow">${currentMeta.eyebrow}</span>
-              <h1>${currentMeta.title}</h1>
+              <h1>${esc(currentMeta.title)}</h1>
             </div>
             <div class="topbar-right">
               <div class="topbar-date">
@@ -1378,7 +1005,7 @@ function render() {
     </div>
 
     <nav class="mobile-nav" aria-label="Навигация">
-      <div class="mobile-nav-pill" id="mobile-nav-pill" style="--tab-count:${navItems.length};--active-idx:${activeIdx}">
+      <div class="mobile-nav-pill" id="mobile-nav-pill" style="--tab-count:${mobileNavItems.length};--active-idx:${mobileActiveIdx}">
         <div class="mobile-nav-indicator" id="mobile-nav-indicator" aria-hidden="true"></div>
         ${mobileNavHTML}
       </div>
@@ -1395,6 +1022,7 @@ function bindMobileNavSlider() {
   const indicator = $('#mobile-nav-indicator');
   if (!pill || !indicator) return;
 
+  const mobileNavItems = navItems.filter(([id]) => id !== 'history');
   const buttons = $$('button[data-page]', pill);
   const count = buttons.length;
   if (!count) return;
@@ -1402,7 +1030,8 @@ function bindMobileNavSlider() {
   let dragging = false;
   let moved = false;
   let startX = 0;
-  let previewIdx = navItems.findIndex(([id]) => id === page);
+  const navPageForActive = page === 'person' ? 'people' : page;
+  let previewIdx = Math.max(0, mobileNavItems.findIndex(([id]) => id === navPageForActive));
 
   const getIndexFromClientX = clientX => {
     const rect = pill.getBoundingClientRect();
@@ -1456,13 +1085,13 @@ function bindMobileNavSlider() {
     indicator.style.transform = '';
 
     if (moved) {
-      const targetPage = navItems[previewIdx]?.[0];
+      const targetPage = mobileNavItems[previewIdx]?.[0];
       if (targetPage && targetPage !== page) {
         modalStack = [];
         page = targetPage;
         render();
       } else {
-        const currentIdx = navItems.findIndex(([id]) => id === page);
+        const currentIdx = Math.max(0, mobileNavItems.findIndex(([id]) => id === navPageForActive));
         buttons.forEach((btn, i) => btn.classList.toggle('active', i === currentIdx));
       }
     }
@@ -1481,7 +1110,7 @@ function wire() {
     page = b.dataset.page;
     render();
   }));
-  $$('[data-action]').forEach(b => (b.onclick = () => action(b.dataset.action, b.dataset.id)));
+  $$('[data-action]').forEach(b => (b.onclick = () => action(b.dataset.action, b.dataset.id, b)));
   $$('[data-view-mode]').forEach(b => (b.onclick = () => {
     const mode = b.dataset.viewMode;
     if (mode === 'cards' || mode === 'list') {
@@ -1489,6 +1118,17 @@ function wire() {
       localStorage.setItem('dt_view_mode', viewMode);
       render();
     }
+  }));
+  $$('[data-open-person]').forEach(el => (el.onclick = e => {
+    if (e.target.closest('button, a')) return;
+    selectedPersonId = el.dataset.openPerson;
+    modalStack = [];
+    page = 'person';
+    render();
+  }));
+  $$('[data-edit-person]').forEach(b => (b.onclick = e => {
+    e.stopPropagation();
+    modals.openPersonForm(b.dataset.editPerson);
   }));
   $$('[data-account]').forEach(el => (el.onclick = e => {
     if (e.target.closest('button, a')) return;
@@ -1577,10 +1217,10 @@ function wire() {
     };
   }
 
-  enhanceSearchInputs();
   enhanceSelects();
   bindMobileNavSlider();
 
+  if ($('#owner-filter')) $('#owner-filter').onchange = e => { filterOwner = e.target.value; render(); };
   if ($('#type-filter')) $('#type-filter').onchange = e => { filterType = e.target.value; render(); };
   if ($('#sort')) $('#sort').onchange = e => { sortBy = e.target.value; render(); };
   if ($('#bank-sort')) $('#bank-sort').onchange = e => { bankSortBy = e.target.value; render(); };
@@ -1618,7 +1258,7 @@ function exportAll() {
   data.settings.backupLog.unshift({
     date: now.toISOString(),
     device: navigator.userAgent.slice(0, 80),
-    recordCount: data.banks.length + data.accounts.length + data.transactions.length + data.history.length
+    recordCount: (data.owners || []).length + data.banks.length + data.accounts.length + data.transactions.length + data.history.length
   });
   save();
   toast('Резервная копия подготовлена');
@@ -1639,13 +1279,13 @@ function importFile(mode) {
       confirmModal({
         title: isReplace ? 'Заменить данные из файла?' : 'Объединить данные из файла?',
         message: isReplace
-          ? 'Все текущие банки, счета, операции и история будут полностью заменены данными из выбранного JSON-файла и синхронизированы.'
+          ? 'Все текущие люди, банки, счета, операции и история будут полностью заменены данными из выбранного JSON-файла и синхронизированы.'
           : 'Записи из файла будут объединены с текущими по ID и синхронизированы.',
         details: renderBackupMetaCardHTML(meta),
         confirmLabel: isReplace ? 'Заменить' : 'Объединить',
         danger: isReplace,
         onConfirm: () => {
-          data = isReplace ? { ...blankData(), ...parsed.data } : mergeData(data, parsed.data);
+          data = normalizeStateData(isReplace ? { ...blankData(), ...parsed.data } : mergeData(data, parsed.data));
           persist();
           toast('Импорт завершён');
         }
@@ -1671,7 +1311,7 @@ function calendarExport(accountId, type, updateId = null, cancel = false) {
     uid: uidValue,
     title: details ? `${title}: ${a?.name || ''} (${bankName(a?.bankId)})` : title,
     date,
-    description: details ? `Сумма: ${formatMoney(accountCalc(a).principalBalance, a.currency)}; ставка: ${a.rate}%` : '',
+    description: details ? `Владелец: ${ownerName(a?.ownerId)} · Сумма: ${formatMoney(accountCalc(a).principalBalance, a.currency)}; ставка: ${a.rate}%` : '',
     alarmDays: data.settings.calendar?.alarmDays || [14, 7, 1],
     sequence: seq,
     cancelled: cancel
@@ -1712,7 +1352,7 @@ function exportICSAll() {
       uid: x.uid,
       title: x.title,
       date: x.date,
-      description: `${x.typeLabel} · Сумма: ${x.amountText} · Ставка: ${x.rate}%`,
+      description: `${x.typeLabel} · ${x.ownerName} · Сумма: ${x.amountText} · Ставка: ${x.rate}%`,
       alarmDays: data.settings.calendar?.alarmDays || [14, 7, 1]
     });
     combined += content.split('\r\n').slice(5, -2).join('\r\n') + '\r\n';
@@ -1723,10 +1363,10 @@ function exportICSAll() {
 }
 
 function exportCSV() {
-  const rows = [['Название', 'Банк', 'Тип', 'Сумма вклада', 'Валюта', 'Ставка', 'Дата открытия', 'Дата окончания', 'Прибыль к сроку', 'Статус']];
+  const rows = [['Название', 'Владелец', 'Банк', 'Тип', 'Сумма вклада', 'Валюта', 'Ставка', 'Дата открытия', 'Дата окончания', 'Прибыль к сроку', 'Статус']];
   for (const a of data.accounts) {
     const c = accountCalc(a);
-    rows.push([a.name, bankName(a.bankId), a.type, (c.principalBalance / 100).toFixed(2), a.currency, a.rate, a.startDate, a.endDate || '', (c.netProfit / 100).toFixed(2), a.status]);
+    rows.push([a.name, ownerName(a.ownerId), bankName(a.bankId), a.type, (c.principalBalance / 100).toFixed(2), a.currency, a.rate, a.startDate, a.endDate || '', (c.netProfit / 100).toFixed(2), a.status]);
   }
   const csv = '\ufeff' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n'),
     blob = new Blob([csv], { type: 'text/csv;charset=utf-8' }),
@@ -1738,11 +1378,13 @@ function exportCSV() {
   URL.revokeObjectURL(url);
 }
 
-function action(act, id) {
+function action(act, id, el = null) {
   switch (act) {
     case 'open-profile': openProfileModal(); break;
+    case 'change-account-password': modals.openAccountPasswordModal(); break;
     case 'logout': handleCloudSignOut(); break;
-    case 'add-account': modals.openAccountForm(); break;
+    case 'add-person': modals.openPersonForm(); break;
+    case 'add-account': modals.openAccountForm(null, '', el?.dataset?.presetOwner || ''); break;
     case 'add-bank': modals.openBankForm(); break;
     case 'close-modal': closeModal(); break;
     case 'export': exportAll(); break;
@@ -1764,7 +1406,7 @@ function action(act, id) {
         `<div class="form-grid">
           <label class="wide">Счёт или вклад
             <select name="accId">
-              ${active.map(a => `<option value="${a.id}">${esc(a.name)} (${esc(bankName(a.bankId))}) — ${formatMoney(accountCalc(a).principalBalance, a.currency)}</option>`).join('')}
+              ${active.map(a => `<option value="${a.id}">${esc(a.name)} · ${esc(ownerName(a.ownerId))} (${esc(bankName(a.bankId))}) — ${formatMoney(accountCalc(a).principalBalance, a.currency)}</option>`).join('')}
             </select>
           </label>
         </div>`,
@@ -1846,12 +1488,12 @@ function action(act, id) {
     case 'reset':
       confirmModal({
         title: 'Сбросить все данные?',
-        message: 'Все банки, счета, история операций и настройки будут очищены и синхронизированы.',
+        message: 'Все люди, банки, счета, история операций и настройки будут очищены и синхронизированы.',
         details: 'Если данные ещё понадобятся, сначала сделайте выгрузку JSON в профиле.',
         confirmLabel: 'Удалить всё',
         danger: true,
         onConfirm: async () => {
-          const fresh = blankData();
+          const fresh = normalizeStateData(blankData());
           fresh.onboarded = true;
           data = fresh;
           if (password) {
@@ -1882,7 +1524,6 @@ async function setup() {
     cloudUser = null;
   }
 
-  // Обязательная авторизация: без входа в аккаунт в приложение не пускаем
   if (!cloudUser) {
     data = null;
     renderAuthScreen('login');
@@ -1894,7 +1535,6 @@ async function setup() {
 
 function lockScreen(autoBio = false) {
   detachLockKeys();
-  // Не разлогиниваем cloudUser: аккаунт остаётся активным
   if (!cloudUser) {
     renderAuthScreen('login');
     return;
@@ -1937,10 +1577,10 @@ function lockScreen(autoBio = false) {
 
   if ($('#pin-resume-btn')) {
     $('#pin-resume-btn').onclick = async () => {
-      data = savedData || blankData();
+      data = normalizeStateData(savedData || blankData());
       try {
         const remote = await pullCloudData(supabase, data);
-        if (remote) data = { ...blankData(), ...remote };
+        if (remote) data = normalizeStateData(remote);
       } catch {}
       render();
       scheduleLock();
@@ -1967,10 +1607,10 @@ function lockScreen(autoBio = false) {
       const decrypted = await decryptData(readVault(), pinToTry);
       detachLockKeys();
       localStorage.setItem('dt_pin_len', String(pinToTry.length));
-      let merged = { ...blankData(), ...(savedData || decrypted) };
+      let merged = normalizeStateData(savedData || decrypted);
       try {
         const cloudMerged = await pullCloudData(supabase, merged);
-        if (cloudMerged) merged = { ...blankData(), ...cloudMerged };
+        if (cloudMerged) merged = normalizeStateData(cloudMerged);
       } catch {}
       data = merged;
       password = pinToTry;
@@ -1996,10 +1636,10 @@ function lockScreen(autoBio = false) {
     try {
       const res = await unlockWithBiometrics();
       detachLockKeys();
-      let merged = { ...blankData(), ...(savedData || res.data) };
+      let merged = normalizeStateData(savedData || res.data);
       try {
         const cloudMerged = await pullCloudData(supabase, merged);
-        if (cloudMerged) merged = { ...blankData(), ...cloudMerged };
+        if (cloudMerged) merged = normalizeStateData(cloudMerged);
       } catch {}
       data = merged;
       password = res.password;
