@@ -1266,6 +1266,7 @@ export function peopleView(ctx) {
   const { data, hideBalances, activeTaxLimit } = ctx;
   const mask = str => (hideBalances ? '••••••' : str);
   const owners = data.owners || [];
+  const canDelete = owners.length > 1;
   const currentYear = new Date().getFullYear();
   const taxLimit = activeTaxLimit(currentYear);
 
@@ -1302,7 +1303,10 @@ export function peopleView(ctx) {
                     <strong>${esc(person.name)}</strong>
                     <small>${accs.length} ${accs.length === 1 ? 'активный счёт' : accs.length < 5 ? 'активных счёта' : 'активных счетов'}${person.comment ? ` · ${esc(person.comment)}` : ''}</small>
                   </div>
-                  <button type="button" class="ghost" data-edit-person="${person.id}" title="Редактировать">✎</button>
+                  <div style="display:flex;gap:4px">
+                    <button type="button" class="ghost" data-edit-person="${person.id}" title="Редактировать">✎</button>
+                    ${canDelete ? `<button type="button" class="ghost danger" data-delete-person="${person.id}" title="Удалить">✕</button>` : ''}
+                  </div>
                 </div>
 
                 <div class="bank-card-asv">
@@ -1367,6 +1371,7 @@ export function personDetailView(ctx) {
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button type="button" class="ghost" data-page="people">← Назад</button>
           <button type="button" data-edit-person="${person.id}">Изменить</button>
+          ${owners.length > 1 ? `<button type="button" class="danger" data-delete-person="${person.id}">Удалить</button>` : ''}
           <button type="button" class="primary" data-action="add-account" data-preset-owner="${person.id}">＋ Вклад</button>
         </div>
       </div>
