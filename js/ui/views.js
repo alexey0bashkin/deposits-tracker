@@ -1001,14 +1001,41 @@ export function calendarView(ctx) {
 }
 
 export function settingsView(ctx) {
-  const { data } = ctx;
+  const { data, cloudUser, profile } = ctx;
   const s = data.settings;
   const currentYear = new Date().getFullYear();
   const autoLimitRub = getAnnualTaxLimit(currentYear, 0) / 100;
   const rawStored = Number(s.taxLimit || 0);
   const customRub = rawStored === 150000000 ? 0 : rawStored / 100;
 
+  const profileName = profile?.displayName || s.profile?.name || 'Профиль';
+  const profileInitial = profile?.initial || (Array.from(profileName)[0] || 'П').toUpperCase();
+  const profileColor = profile?.color || s.profile?.color || '#2563eb';
+  const accountEmail = cloudUser?.email || 'Авторизован';
+
   return `
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2>Профиль и аккаунт</h2>
+          <p>Синхронизация с сервером выполняется автоматически при каждом изменении</p>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:14px;background:var(--surface2);border:1px solid var(--border);margin-bottom:14px">
+        <div style="display:flex;align-items:center;gap:12px;min-width:0">
+          <span class="profile-avatar" style="width:42px;height:42px;font-size:17px;flex:none;background:${esc(profileColor)}">${esc(profileInitial)}</span>
+          <div style="min-width:0">
+            <strong style="display:block;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(profileName)}</strong>
+            <small class="muted" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(accountEmail)}</small>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" data-action="open-profile">Профиль и JSON</button>
+          <button type="button" class="danger" data-action="logout">Выйти</button>
+        </div>
+      </div>
+    </div>
+
     <div class="card">
       <div class="section-head">
         <div>
