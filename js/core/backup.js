@@ -40,14 +40,24 @@ export function mergeData(current, incoming) {
     }
     out[key] = [...map.values()];
   }
+
+  const curSettingsTime = Date.parse(out.settings?.updatedAt || 0) || 0;
+  const incSettingsTime = Date.parse(incoming.settings?.updatedAt || 0) || 0;
+
   out.settings = {
-    ...out.settings,
-    ...incoming.settings,
+    ...(incSettingsTime > curSettingsTime ? incoming.settings : out.settings),
+    ...(incSettingsTime > curSettingsTime ? {} : incoming.settings),
     profile: {
       ...(out.settings?.profile || {}),
       ...(incoming.settings?.profile || {})
     }
   };
+  if (incSettingsTime > curSettingsTime && incoming.settings?.updatedAt) {
+    out.settings.updatedAt = incoming.settings.updatedAt;
+  } else if (out.settings?.updatedAt) {
+    out.settings.updatedAt = out.settings.updatedAt;
+  }
+
   return out;
 }
 
