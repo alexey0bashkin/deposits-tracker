@@ -1,12 +1,157 @@
-import { formatMoney, formatDate, ASV_INSURANCE_LIMIT } from '../core/calculations.js';
+import {
+  formatMoney, formatDate, ASV_INSURANCE_LIMIT,
+  calculatePersonBankLimit
+} from '../core/calculations.js';
 import {
   $, $$, uid, today, esc, safeUrl, toast, TYPE_NAMES,
   formatNormalizedDisplay, parseNormalizedNumber, normalizeRateString,
   formatTermText
 } from '../core/utils.js';
+import { bindPasswordToggles, renderPasswordToggleBtn } from './components.js';
 import { accountCardItem } from './views.js';
 
 export function createModalController(ctx) {
+  function ensureOwners(data) {
+    data.owners ??= [];
+    if (!data.owners.length) {
+      const fallbackName = String(data.settings?.profile?.name || '').trim() || 'Я';
+      data.owners.push({
+        id: 'default_owner',
+        name: fallbackName,
+        color: data.settings?.profile?.color || '#2563eb',
+        comment: '',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      });
+    }
+    const validIds = new Set(data.owners.map(o => o.id));
+    const defaultId = data.owners[0].id;
+    for (const acc of (data.accounts || [])) {
+      if (!acc.ownerId || !validIds.has(acc.ownerId)) {
+        acc.ownerId = defaultId;
+      }
+    }
+    return data.owners;
+  }
+
+  function openPersonForm(id, onSaved = null) {
+    const { data, save, closeModal } = ctx;
+    const owners = ensureOwners(data);
+    const p = owners.find(x => x.id === id) || {};
+    const palette = ['#2563eb', '#0ea5e9', '#10b981', '#8b5cf6', '#f59e0b', '#ef4444', '#ec4899', '#334155'];
+    const currentColor = p.color || palette[(owners.length) % palette.length];
+
+    ctx.openModal(
+      id ? 'Редактировать человека' : 'Добавить человека',
+      `
+        <div class="form-grid">
+          <label class="wide">Имя / владелец вклада
+            <input name="name" id="person-name-input" required maxlength="60" placeholder="Например, Супруга или Мама" value="${esc(p.name || '')}">
+          </label>
+          <div class="wide">
+            <label style="margin-bottom:6px;display:block">Цвет аватара</label>
+            <div class="profile-colors" id="person-colors">
+              ${palette.map(c => `
+                <button type="button" class="profile-color-dot ${currentColor.toLowerCase() === c.toLowerCase() ? 'active' : ''}" data-person-color="${c}" style="background:${c}" aria-label="Цвет ${c}"></button>
+              `).join('')}
+            </div>
+            <input type="hidden" name="color" id="person-color-input" value="${esc(currentColor)}">
+          </div>
+          <label class="wide">Комментарий (необязательно)
+            <textarea name="comment" placeholder="Например, семейный резерв">${esc(p.comment || '')}</textarea>
+          </label>
+        </div>
+      `
+    );
+
+    $$('[data-person-color]').forEach(btn => {
+      btn.onclick = () => {
+        $$('[data-person-color]').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        $('#person-color-input').value = btn.dataset.personColor;
+      };
+    });
+
+    $('#modal-form').onsubmit = e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const name = String(f.get('name') || '').trim();
+      if (!name) return toast('Введите имя человека');
+      const now = new Date().toISOString();
+      const payload = {
+        name,
+        color: String(f.get('color') || '#2563eb'),
+        comment: String(f.get('comment') || '').trim(),
+        updatedAt: now
+      };
+      let savedPerson;
+      if (id) {
+        Object.assign(p, payload);
+        savedPerson = p;
+      } else {
+        savedPerson = { id: uid(), ...payload, createdAt: now };
+        data.owners.push(savedPerson);
+      }
+      save();
+      closeModal();
+      toast(id ? 'Данные человека обновлены' : 'Человек добавлен');
+      if (typeof onSaved === 'function') onSaved(savedPerson);
+      else ctx.render?.();
+    };
+  }
+
+  function openAccountPasswordModal() {
+    const { supabase, closeModal } = ctx;
+    if (!supabase) return toast('Облачный клиент недоступен');
+
+    ctx.openModal(
+      'Сменить пароль аккаунта',
+      `
+        <p class="muted small" style="margin:0 0 12px">Пароль используется для входа в ваш облачный аккаунт и синхронизации данных.</p>
+        <div class="form-grid">
+          <label class="wide">Новый пароль (минимум 6 символов)
+            <div class="password-field-wrap">
+              <input id="acc-new-pass" name="newPass" type="password" autocomplete="new-password" minlength="6" required placeholder="••••••••">
+              ${renderPasswordToggleBtn('acc-new-pass')}
+            </div>
+          </label>
+          <label class="wide">Повторите новый пароль
+            <div class="password-field-wrap">
+              <input id="acc-confirm-pass" name="confirmPass" type="password" autocomplete="new-password" minlength="6" required placeholder="••••••••">
+              ${renderPasswordToggleBtn('acc-confirm-pass')}
+            </div>
+          </label>
+        </div>
+      `,
+      'Обновить пароль'
+    );
+
+    bindPasswordToggles($('#modal-form'));
+
+    $('#modal-form').onsubmit = async e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const p1 = String(f.get('newPass') || '');
+      const p2 = String(f.get('confirmPass') || '');
+      if (p1.length < 6) return toast('Пароль должен содержать минимум 6 символов');
+      if (p1 !== p2) return toast('Пароли не совпадают');
+
+      const submitBtn = $('#modal-form button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = true;
+
+      try {
+        const { error } = await supabase.auth.updateUser({ password: p1 });
+        if (error) throw error;
+        closeModal();
+        toast('Пароль аккаунта успешно изменён');
+      } catch (err) {
+        toast(err.message || 'Не удалось сменить пароль');
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    };
+  }
+
   function openBankForm(id) {
     const { data, save, closeModal } = ctx;
     const b = data.banks.find(x => x.id === id) || {};
@@ -41,19 +186,30 @@ export function createModalController(ctx) {
     };
   }
 
-  function openAccountForm(id, presetBankId = '') {
-    const { data, save, log, closeModal, accountCalc, generateAccountMeta, markCalendarOutdated } = ctx;
+  function openAccountForm(id, presetBankId = '', presetOwnerId = '') {
+    const { data, save, log, closeModal, accountCalc, generateAccountMeta, markCalendarOutdated, ownerName } = ctx;
+    const owners = ensureOwners(data);
     const a = data.accounts.find(x => x.id === id) || {};
     const edit = !!id;
     const defaultType = a.type || 'deposit';
     const defaultBankId = a.bankId || presetBankId || (data.banks[0]?.id || '');
+    const defaultOwnerId = a.ownerId || presetOwnerId || owners[0]?.id || '';
     const defaultRate = Number(a.rate ?? 16);
-    const initialMeta = generateAccountMeta(defaultType, defaultBankId, a.endDate || '', defaultRate);
+    const initialMeta = generateAccountMeta(defaultType, defaultBankId, a.endDate || '', defaultRate, defaultOwnerId);
     const initialAmountFormatted = edit ? formatNormalizedDisplay(String(a.initialAmount / 100)) : '';
 
     const wheelRates = Array.from({ length: 301 }, (_, i) => (i / 10).toFixed(1));
 
     const body = `<div class="form-grid">
+      <label>Владелец вклада
+        <select name="ownerId" id="acc-owner-select">
+          ${owners.map(o => `<option value="${o.id}" ${defaultOwnerId === o.id ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}
+        </select>
+      </label>
+      <div style="display:flex;align-items:flex-end">
+        <button type="button" class="ghost" id="quick-add-owner-btn" style="width:100%;min-height:46px;border:1px dashed var(--border)">＋ Новый человек</button>
+      </div>
+
       <label>Тип
         <select name="type">
           ${Object.entries(TYPE_NAMES).map(([v, n]) => `<option value="${v}" ${defaultType === v ? 'selected' : ''}>${n}</option>`).join('')}
@@ -125,7 +281,14 @@ export function createModalController(ctx) {
     const tagsInput = $('#acc-tags-input');
     const typeSelect = formEl.elements.type;
     const bankSelect = formEl.elements.bankId;
+    const ownerSelect = formEl.elements.ownerId;
     const endDateInput = $('#end-date-input');
+
+    $('#quick-add-owner-btn').onclick = () => {
+      openPersonForm(null, created => {
+        openAccountForm(id, bankSelect.value, created.id);
+      });
+    };
 
     let nameTouched = edit;
     let tagsTouched = edit;
@@ -134,13 +297,20 @@ export function createModalController(ctx) {
     tagsInput.addEventListener('input', () => { tagsTouched = true; });
 
     const syncAutoMeta = () => {
-      const meta = generateAccountMeta(typeSelect.value, bankSelect.value, endDateInput.value, normalizeRateString(rateInput.value));
+      const meta = generateAccountMeta(
+        typeSelect.value,
+        bankSelect.value,
+        endDateInput.value,
+        normalizeRateString(rateInput.value),
+        ownerSelect.value
+      );
       if (!nameTouched) nameInput.value = meta.name;
       if (!tagsTouched) tagsInput.value = meta.tags;
     };
 
     typeSelect.addEventListener('change', syncAutoMeta);
     bankSelect.addEventListener('change', syncAutoMeta);
+    ownerSelect.addEventListener('change', syncAutoMeta);
     endDateInput.addEventListener('change', syncAutoMeta);
 
     amountInput.addEventListener('input', () => {
@@ -202,7 +372,8 @@ export function createModalController(ctx) {
         rate = Number(normalizeRateString(f.get('rate'))),
         amount = parseNormalizedNumber(f.get('initialAmount')),
         rawUrl = f.get('url').trim(),
-        url = safeUrl(rawUrl);
+        url = safeUrl(rawUrl),
+        ownerId = f.get('ownerId') || owners[0]?.id || 'default_owner';
 
       if (!f.get('currency')) return toast('Выберите валюту');
       if (rawUrl && !url) return toast('Введите корректную ссылку');
@@ -215,6 +386,7 @@ export function createModalController(ctx) {
         obj = {
           ...(edit ? a : {}),
           id: a.id || uid(),
+          ownerId,
           type: f.get('type'),
           bankId: f.get('bankId'),
           name: f.get('name').trim(),
@@ -237,15 +409,16 @@ export function createModalController(ctx) {
       if (edit) {
         const ix = data.accounts.findIndex(x => x.id === id);
         data.accounts[ix] = obj;
-        log(id, 'edit', before, accountCalc(obj).principalBalance, 'Изменены параметры счёта');
+        log(id, 'edit', before, accountCalc(obj).principalBalance, `Изменены параметры счёта (${ownerName(ownerId)})`);
         markCalendarOutdated(id);
       } else {
         data.accounts.push(obj);
-        log(obj.id, 'create', 0, obj.initialAmount, 'Создан счёт');
+        log(obj.id, 'create', 0, obj.initialAmount, `Создан счёт (${ownerName(ownerId)})`);
       }
       save();
       closeModal();
       toast('Счёт сохранён');
+      ctx.render?.();
     };
   }
 
@@ -300,11 +473,12 @@ export function createModalController(ctx) {
       save();
       closeModal();
       toast('Операция сохранена');
+      ctx.render?.();
     };
   }
 
   function openDetailView(id) {
-    const { data, accountCalc, bankName, closeModal } = ctx;
+    const { data, accountCalc, bankName, ownerName, closeModal } = ctx;
     const a = data.accounts.find(x => x.id === id);
     if (!a) return;
     const c = accountCalc(a),
@@ -322,7 +496,7 @@ export function createModalController(ctx) {
         <div class="detail-box"><small>Прибыль к концу срока</small><strong class="positive">+${formatMoney(c.netProfit, a.currency)}</strong></div>
         <div class="detail-box"><small>Итого к окончанию</small><strong>${formatMoney(c.finalBalance, a.currency)}</strong></div>
       </div>
-      <p><b>${esc(bankName(a.bankId))}</b> · ${esc(TYPE_NAMES[a.type] || a.type)} · ${Number(a.rate).toFixed(2)}% годовых (эфф. ${c.effectiveRate.toFixed(2)}%)</p>
+      <p><b>${esc(ownerName(a.ownerId))}</b> · <b>${esc(bankName(a.bankId))}</b> · ${esc(TYPE_NAMES[a.type] || a.type)} · ${Number(a.rate).toFixed(2)}% годовых (эфф. ${c.effectiveRate.toFixed(2)}%)</p>
       <p class="muted small">${esc(formatTermText(a))} · ${a.capitalization ? 'Капитализация' : 'Без капитализации'}</p>
       ${linkUrl ? `<p><a class="link-pill" href="${esc(linkUrl)}" target="_blank" rel="noopener noreferrer">${linkLabel}</a></p>` : ''}
       <div class="account-actions">
@@ -353,7 +527,7 @@ export function createModalController(ctx) {
   }
 
   function openHistoryDetailView(id) {
-    const { data, hideBalances, bankName, closeModal } = ctx;
+    const { data, hideBalances, bankName, ownerName, closeModal } = ctx;
     const h = data.history.find(x => x.id === id);
     if (!h) return;
 
@@ -379,6 +553,7 @@ export function createModalController(ctx) {
     const accName = currentAcc?.name || snap.name || 'Счёт удалён';
     const currency = currentAcc?.currency || snap.currency || data.settings.currency || 'RUB';
     const bId = currentAcc?.bankId ?? snap.bankId;
+    const oId = currentAcc?.ownerId ?? snap.ownerId;
     const isRate = h.type === 'rate';
 
     const hasBefore = h.amountBefore !== undefined && h.amountBefore !== null;
@@ -407,7 +582,7 @@ export function createModalController(ctx) {
       esc(labels[h.type] || h.type),
       `
         <p style="margin:0 0 14px">
-          <b>${esc(accName)}</b> · ${esc(bankName(bId))}<br>
+          <b>${esc(accName)}</b> · ${esc(ownerName(oId))} · ${esc(bankName(bId))}<br>
           <span class="muted small">Дата события: ${formatDate(h.date)}${createdTime ? ` в ${createdTime}` : ''}</span>
         </p>
 
@@ -490,7 +665,8 @@ export function createModalController(ctx) {
   }
 
   function openBankAccountsModal(bankId) {
-    const { data, hideBalances, accountCalc } = ctx;
+    const { data, hideBalances, accountCalc, ownerName } = ctx;
+    ensureOwners(data);
     const b = data.banks.find(x => x.id === bankId);
     if (!b) return;
 
@@ -501,6 +677,12 @@ export function createModalController(ctx) {
 
     const rubActive = bankAccs.filter(a => a.status === 'active' && a.currency === 'RUB');
     const rubTotal = rubActive.reduce((s, a) => s + accountCalc(a).principalBalance, 0);
+
+    const ownerIdsInBank = [...new Set(rubActive.map(a => a.ownerId || 'default_owner'))];
+    const perOwnerLimits = ownerIdsInBank.map(oId => ({
+      ...calculatePersonBankLimit(data.accounts, data.transactions, oId, bankId),
+      personName: ownerName(oId)
+    }));
 
     const asvLeft = ASV_INSURANCE_LIMIT - rubTotal;
     const asvPct = Math.min(100, Math.round((rubTotal / ASV_INSURANCE_LIMIT) * 100));
@@ -522,14 +704,14 @@ export function createModalController(ctx) {
 
         <div class="bank-card-asv" style="margin-bottom:14px">
           <div class="row-between">
-            <span class="muted small">Лимит АСВ 1,4 млн ₽</span>
-            <b style="font-size:15px">${mask(formatMoney(ASV_INSURANCE_LIMIT, 'RUB'))}</b>
+            <span class="muted small">Суммарно по банку в ₽</span>
+            <b style="font-size:15px">${mask(formatMoney(rubTotal, 'RUB'))}</b>
           </div>
           <div class="progress" style="height:7px;margin:8px 0">
             <span style="width:${asvPct}%;background:${asvColor}"></span>
           </div>
           <div class="row-between small" style="margin-bottom:0">
-            <span class="muted">${asvLeft >= 0 ? 'Свободно по АСВ' : 'Превышение лимита АСВ'}</span>
+            <span class="muted">Лимит АСВ 1,4 млн ₽ — на каждого человека</span>
             <span class="${asvLeft < 0 ? 'negative' : 'positive'}">
               ${asvLeft >= 0
                 ? mask(formatMoney(asvLeft, 'RUB'))
@@ -537,6 +719,36 @@ export function createModalController(ctx) {
             </span>
           </div>
         </div>
+
+        ${perOwnerLimits.length ? `
+          <div class="bank-card-asv" style="margin-bottom:14px">
+            <div class="muted small" style="margin-bottom:8px"><b>Лимит АСВ (1,4 млн ₽) по людям в этом банке:</b></div>
+            <div style="display:grid;gap:10px">
+              ${perOwnerLimits.map(item => {
+                const col = item.exceeded > 0 ? 'var(--red)' : item.pct > 85 ? 'var(--yellow)' : 'var(--green)';
+                return `
+                  <div>
+                    <div class="row-between small" style="margin-bottom:4px">
+                      <b>${esc(item.personName)}</b>
+                      <span>${mask(formatMoney(item.totalRub, 'RUB'))} / ${formatMoney(ASV_INSURANCE_LIMIT, 'RUB')}</span>
+                    </div>
+                    <div class="progress" style="height:6px;margin-bottom:4px">
+                      <span style="width:${item.pct}%;background:${col}"></span>
+                    </div>
+                    <div class="row-between small" style="margin-bottom:0">
+                      <span class="muted">${item.accountsCount} ${item.accountsCount === 1 ? 'вклад' : item.accountsCount < 5 ? 'вклада' : 'вкладов'}</span>
+                      <span class="${item.exceeded > 0 ? 'negative' : 'positive'}">
+                        ${item.exceeded > 0
+                          ? `Превышение: +${mask(formatMoney(item.exceeded, 'RUB'))}`
+                          : `Свободно: ${mask(formatMoney(item.remaining, 'RUB'))}`}
+                      </span>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        ` : ''}
 
         ${bankAccs.length ? `
           <div class="acc-cards-grid">
@@ -560,6 +772,9 @@ export function createModalController(ctx) {
   }
 
   return {
+    ensureOwners,
+    openPersonForm,
+    openAccountPasswordModal,
     openBankForm,
     openAccountForm,
     openTransactionForm,
