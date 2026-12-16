@@ -110,7 +110,7 @@ function accountSearchParts(a, data, bankName, accountCalc) {
 function viewToggleHTML(viewMode) {
   return `
     <div class="view-toggle" role="group" aria-label="Режим отображения">
-      <button type="button" class="view-toggle-btn ${viewMode === 'cards' ? 'active' : ''}" data-view-mode="cards" title="Карточки" aria-label="Вид: карточки">
+      <button type="button" class="view-toggle-btn ${viewMode === 'cards' ? 'active' : ''}" data-view-mode="cards" title="Плитки" aria-label="Вид: плитки">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>
           <rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
@@ -867,9 +867,15 @@ export function banksView(ctx) {
 }
 
 export function historyView(ctx) {
-  const { data, hideBalances } = ctx;
+  const {
+    data,
+    hideBalances,
+    historySearchTerm = '',
+    historyFilterType = 'all',
+    historySortBy = 'dateDesc',
+    viewMode = 'cards'
+  } = ctx;
   const mask = str => (hideBalances ? '••••••' : str);
-  const rows = data.history;
   const labels = {
     create: 'Создание',
     deposit: 'Пополнение',
@@ -881,47 +887,131 @@ export function historyView(ctx) {
     edit: 'Изменение данных'
   };
 
+  const enriched = (data.history || []).map(h => {
+    const acc = data.accounts.find(a => a.id === h.accountId) || h.snapshot || {};
+    const accName = acc.name || 'Счёт удалён';
+    const currency = acc.currency || data.settings.currency || 'RUB';
+    const isRate = h.type === 'rate';
+
+    let valueText = '';
+    let numVal = Number(h.amountAfter ?? h.amountBefore ?? 0);
+    if (isRate && h.amountAfter !== undefined) {
+      valueText = `${Number(h.amountAfter).toFixed(2)}%`;
+      numVal = Number(h.amountAfter || 0);
+    } else if (h.amountAfter !== undefined) {
+      valueText = mask(formatMoney(h.amountAfter, currency));
+    }
+
+    return {
+      h,
+      accName,
+      currency,
+      isRate,
+      valueText,
+      numVal,
+      label: labels[h.type] || h.type
+    };
+  });
+
+  const filtered = enriched.filter(({ h, accName, currency, valueText, label }) => {
+    if (historyFilterType !== 'all' && h.type !== historyFilterType) return false;
+    if (historySearchTerm) {
+      const parts = [
+        label,
+        h.type,
+        accName,
+        h.comment,
+        valueText,
+        h.amountAfter !== undefined && !h.isRate ? moneySearchTokens(h.amountAfter, currency) : '',
+        dateSearchTokens(h.date)
+      ];
+      if (!matchesAnyInfo(parts, historySearchTerm)) return false;
+    }
+    return true;
+  });
+
+  if (historySortBy === 'dateAsc') {
+    filtered.sort((a, b) => String(a.h.date || '').localeCompare(String(b.h.date || '')) || String(a.h.createdAt || '').localeCompare(String(b.h.createdAt || '')));
+  } else if (historySortBy === 'amountDesc') {
+    filtered.sort((a, b) => b.numVal - a.numVal || String(b.h.date || '').localeCompare(String(a.h.date || '')));
+  } else {
+    filtered.sort((a, b) => String(b.h.date || '').localeCompare(String(a.h.date || '')) || String(b.h.createdAt || '').localeCompare(String(a.h.createdAt || '')));
+  }
+
+  const shown = filtered.slice(0, 250);
+
   return `
     <div class="card">
       <div class="section-head">
         <div>
           <h2>Журнал операций</h2>
-          <p>${rows.length} событий · нажмите на запись для подробностей</p>
+          <p>${filtered.length} ${filtered.length === 1 ? 'запись' : filtered.length < 5 ? 'записи' : 'записей'} · нажмите на запись для подробностей</p>
         </div>
         <button data-action="export-csv">Экспорт CSV</button>
       </div>
-      ${rows.length ? `
-        <div class="timeline">
-          ${rows.slice(0, 250).map(h => {
-            const acc = data.accounts.find(a => a.id === h.accountId) || h.snapshot || {};
-            const accName = acc.name || 'Счёт удалён';
-            const currency = acc.currency || data.settings.currency || 'RUB';
-            const isRate = h.type === 'rate';
 
-            let valueText = '';
-            if (isRate && h.amountAfter !== undefined) {
-              valueText = `${Number(h.amountAfter).toFixed(2)}%`;
-            } else if (h.amountAfter !== undefined) {
-              valueText = mask(formatMoney(h.amountAfter, currency));
-            }
+      ${(data.history || []).length ? `
+        <div class="toolbar toolbar-with-view" style="margin-bottom:16px">
+          <input id="history-search" placeholder="Поиск по счёту, операции, сумме, дате…" value="${esc(historySearchTerm)}">
+          <select id="history-type-filter">
+            <option value="all" ${historyFilterType === 'all' ? 'selected' : ''}>Все операции</option>
+            ${Object.entries(labels).map(([k, v]) => `<option value="${k}" ${historyFilterType === k ? 'selected' : ''}>${v}</option>`).join('')}
+          </select>
+          <select id="history-sort">
+            <option value="dateDesc" ${historySortBy === 'dateDesc' ? 'selected' : ''}>Сначала новые</option>
+            <option value="dateAsc" ${historySortBy === 'dateAsc' ? 'selected' : ''}>Сначала старые</option>
+            <option value="amountDesc" ${historySortBy === 'amountDesc' ? 'selected' : ''}>По значению (большие)</option>
+          </select>
+          ${viewToggleHTML(viewMode)}
+        </div>
+      ` : ''}
 
-            return `
-              <div class="timeline-item" data-history-item="${esc(h.id)}" role="button" tabindex="0" style="cursor:pointer">
-                <span class="event-dot"></span>
-                <div class="event-main">
-                  <strong>${esc(labels[h.type] || h.type)} · ${esc(accName)}</strong>
+      ${shown.length ? (viewMode === 'list' ? `
+        <div class="acc-rows-list">
+          ${shown.map(({ h, accName, valueText, label }) => `
+            <div class="acc-row" data-history-item="${esc(h.id)}" style="--bank-accent:var(--accent)">
+              <div class="acc-row-main">
+                <span class="color-dot" style="background:var(--accent)"></span>
+                <div class="acc-row-info">
+                  <div class="acc-row-title-line">
+                    <strong>${esc(label)} · ${esc(accName)}</strong>
+                  </div>
                   <small>${formatDate(h.date)}${h.comment ? ` · ${esc(h.comment)}` : ''}</small>
                 </div>
-                <span class="event-date">${valueText}</span>
               </div>
-            `;
-          }).join('')}
+              <div class="acc-row-right">
+                <div class="acc-row-money">
+                  <b>${valueText}</b>
+                </div>
+              </div>
+            </div>
+          `).join('')}
         </div>
       ` : `
+        <div class="acc-cards-grid">
+          ${shown.map(({ h, accName, valueText, label }) => `
+            <article class="acc-card" data-history-item="${esc(h.id)}" style="--bank-accent:var(--accent)">
+              <div class="acc-card-stripe"></div>
+              <div class="acc-card-head">
+                <div class="acc-card-bank">
+                  <span class="color-dot" style="background:var(--accent)"></span>
+                  <span>${esc(label)}</span>
+                </div>
+                <span class="pill">${formatDate(h.date)}</span>
+              </div>
+              <div class="acc-card-title">${esc(accName)}</div>
+              <div class="acc-card-money">
+                <div class="acc-card-sum">${valueText || '—'}</div>
+              </div>
+              ${h.comment ? `<div class="acc-card-term">${esc(h.comment)}</div>` : ''}
+            </article>
+          `).join('')}
+        </div>
+      `) : `
         <div class="empty">
           <div class="emoji">◷</div>
-          <strong>История пока пуста</strong>
-          <span>Здесь появятся операции и изменения счетов.</span>
+          <strong>${(data.history || []).length ? 'Ничего не найдено' : 'История пока пуста'}</strong>
+          <span>${(data.history || []).length ? 'Попробуйте изменить запрос или фильтр.' : 'Здесь появятся операции и изменения счетов.'}</span>
         </div>
       `}
     </div>
@@ -1263,35 +1353,139 @@ export function settingsView(ctx) {
 }
 
 export function peopleView(ctx) {
-  const { data, hideBalances, activeTaxLimit } = ctx;
+  const {
+    data,
+    hideBalances,
+    activeTaxLimit,
+    peopleSearchTerm = '',
+    peopleFilterStatus = 'all',
+    peopleSortBy = 'balanceDesc',
+    viewMode = 'cards'
+  } = ctx;
   const mask = str => (hideBalances ? '••••••' : str);
   const owners = data.owners || [];
   const canDelete = owners.length > 1;
   const currentYear = new Date().getFullYear();
   const taxLimit = activeTaxLimit(currentYear);
 
+  const enriched = owners.map(person => {
+    const accs = (data.accounts || []).filter(
+      a => a.status === 'active' && (a.ownerId || 'default_owner') === person.id
+    );
+    const totalRub = accs
+      .filter(a => a.currency === 'RUB')
+      .reduce((s, a) => s + ctx.accountCalc(a).principalBalance, 0);
+    const profitRub = accs
+      .filter(a => a.currency === 'RUB')
+      .reduce((s, a) => s + ctx.accountCalc(a).netProfit, 0);
+    const hasExceeded = accs.some(a => {
+      const bankAccs = accs.filter(x => x.bankId === a.bankId && x.currency === 'RUB');
+      const bankSum = bankAccs.reduce((sum, x) => sum + ctx.accountCalc(x).principalBalance, 0);
+      return bankSum > ASV_INSURANCE_LIMIT;
+    });
+
+    return {
+      person,
+      accs,
+      totalRub,
+      profitRub,
+      hasExceeded
+    };
+  });
+
+  const filtered = enriched.filter(({ person, accs, totalRub, hasExceeded }) => {
+    if (peopleFilterStatus === 'withAccounts' && !accs.length) return false;
+    if (peopleFilterStatus === 'noAccounts' && accs.length > 0) return false;
+    if (peopleFilterStatus === 'exceeded' && !hasExceeded) return false;
+
+    if (peopleSearchTerm) {
+      const parts = [
+        person.name,
+        person.comment,
+        moneySearchTokens(totalRub, 'RUB'),
+        ...accs.flatMap(a => accountSearchParts(a, data, ctx.bankName, ctx.accountCalc))
+      ];
+      if (!matchesAnyInfo(parts, peopleSearchTerm)) return false;
+    }
+    return true;
+  });
+
+  if (peopleSortBy === 'balanceAsc') {
+    filtered.sort((a, b) => a.totalRub - b.totalRub || a.person.name.localeCompare(b.person.name, 'ru'));
+  } else if (peopleSortBy === 'accountsDesc') {
+    filtered.sort((a, b) => b.accs.length - a.accs.length || b.totalRub - a.totalRub);
+  } else if (peopleSortBy === 'name') {
+    filtered.sort((a, b) => a.person.name.localeCompare(b.person.name, 'ru'));
+  } else {
+    filtered.sort((a, b) => b.totalRub - a.totalRub || a.person.name.localeCompare(b.person.name, 'ru'));
+  }
+
   return `
     <div class="card">
       <div class="section-head">
         <div>
           <h2>Люди</h2>
-          <p>Владельцы счетов, суммы и лимиты АСВ (1,4 млн ₽ на человека в каждом банке)</p>
+          <p>${filtered.length} ${filtered.length === 1 ? 'человек' : filtered.length < 5 ? 'человека' : 'человек'} · владельцы счетов, суммы и лимиты АСВ (1,4 млн ₽)</p>
         </div>
         <button type="button" class="primary" data-action="add-person">＋ Добавить</button>
       </div>
 
       ${owners.length ? `
+        <div class="toolbar toolbar-with-view" style="margin-bottom:16px">
+          <input id="people-search" placeholder="Поиск по имени, комментарию, сумме, вкладу…" value="${esc(peopleSearchTerm)}">
+          <select id="people-filter">
+            <option value="all" ${peopleFilterStatus === 'all' ? 'selected' : ''}>Все владельцы</option>
+            <option value="withAccounts" ${peopleFilterStatus === 'withAccounts' ? 'selected' : ''}>С активными счетами</option>
+            <option value="noAccounts" ${peopleFilterStatus === 'noAccounts' ? 'selected' : ''}>Без активных счетов</option>
+            <option value="exceeded" ${peopleFilterStatus === 'exceeded' ? 'selected' : ''}>С превышением АСВ</option>
+          </select>
+          <select id="people-sort">
+            <option value="balanceDesc" ${peopleSortBy === 'balanceDesc' ? 'selected' : ''}>По сумме (крупные)</option>
+            <option value="balanceAsc" ${peopleSortBy === 'balanceAsc' ? 'selected' : ''}>По сумме (меньшие)</option>
+            <option value="accountsDesc" ${peopleSortBy === 'accountsDesc' ? 'selected' : ''}>По числу счетов</option>
+            <option value="name" ${peopleSortBy === 'name' ? 'selected' : ''}>По имени</option>
+          </select>
+          ${viewToggleHTML(viewMode)}
+        </div>
+      ` : ''}
+
+      ${filtered.length ? (viewMode === 'list' ? `
+        <div class="bank-rows-list">
+          ${filtered.map(({ person, accs, totalRub, profitRub, hasExceeded }) => {
+            const color = person.color || '#2563eb';
+            const initial = (person.name || 'Ч').trim().slice(0, 1).toUpperCase();
+
+            return `
+              <div class="bank-row" data-open-person="${person.id}" style="--bank-accent:${esc(color)}">
+                <div class="bank-row-main">
+                  <div class="bank-avatar bank-avatar-sm" style="background:${esc(color)}">${esc(initial)}</div>
+                  <div class="bank-row-info">
+                    <strong>${esc(person.name)}</strong>
+                    <small class="muted" style="display:block">
+                      ${accs.length} ${accs.length === 1 ? 'активный счёт' : accs.length < 5 ? 'активных счёта' : 'активных счетов'}${person.comment ? ` · ${esc(person.comment)}` : ''}
+                    </small>
+                    <small class="${hasExceeded ? 'negative' : 'positive'}" style="display:block">
+                      Прибыль к сроку: +${mask(formatMoney(profitRub, 'RUB'))}${hasExceeded ? ' · Есть превышение лимита АСВ' : ''}
+                    </small>
+                  </div>
+                </div>
+
+                <div class="bank-row-right">
+                  <div class="bank-row-money">
+                    <b>${mask(formatMoney(totalRub, 'RUB'))}</b>
+                  </div>
+                  <div class="bank-row-actions">
+                    <button type="button" class="ghost" data-edit-person="${person.id}" title="Изменить">✎</button>
+                    ${canDelete ? `<button type="button" class="ghost danger" data-delete-person="${person.id}" title="Удалить">✕</button>` : ''}
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : `
         <div class="bank-cards-grid">
-          ${owners.map(person => {
-            const accs = (data.accounts || []).filter(
-              a => a.status === 'active' && (a.ownerId || 'default_owner') === person.id
-            );
-            const totalRub = accs
-              .filter(a => a.currency === 'RUB')
-              .reduce((s, a) => s + ctx.accountCalc(a).principalBalance, 0);
-            const profitRub = accs
-              .filter(a => a.currency === 'RUB')
-              .reduce((s, a) => s + ctx.accountCalc(a).netProfit, 0);
+          ${filtered.map(({ person, accs, totalRub, profitRub, hasExceeded }) => {
             const color = person.color || '#2563eb';
             const initial = (person.name || 'Ч').trim().slice(0, 1).toUpperCase();
 
@@ -1303,10 +1497,7 @@ export function peopleView(ctx) {
                     <strong>${esc(person.name)}</strong>
                     <small>${accs.length} ${accs.length === 1 ? 'активный счёт' : accs.length < 5 ? 'активных счёта' : 'активных счетов'}${person.comment ? ` · ${esc(person.comment)}` : ''}</small>
                   </div>
-                  <div style="display:flex;gap:4px">
-                    <button type="button" class="ghost" data-edit-person="${person.id}" title="Редактировать">✎</button>
-                    ${canDelete ? `<button type="button" class="ghost danger" data-delete-person="${person.id}" title="Удалить">✕</button>` : ''}
-                  </div>
+                  ${hasExceeded ? `<span class="pill red">АСВ > 1,4M</span>` : ''}
                 </div>
 
                 <div class="bank-card-asv">
@@ -1319,16 +1510,21 @@ export function peopleView(ctx) {
                     <span class="positive">+${mask(formatMoney(profitRub, 'RUB'))}</span>
                   </div>
                 </div>
+
+                <div class="bank-card-actions">
+                  <button type="button" data-edit-person="${person.id}">Изменить</button>
+                  ${canDelete ? `<button type="button" class="danger" data-delete-person="${person.id}">Удалить</button>` : ''}
+                </div>
               </article>
             `;
           }).join('')}
         </div>
-      ` : `
+      `) : `
         <div class="empty">
           <div class="emoji">👥</div>
-          <strong>Пока нет людей</strong>
-          <span>Добавьте владельца счетов, чтобы разделять вклады и лимиты АСВ.</span>
-          <p><button type="button" class="primary" data-action="add-person">Добавить человека</button></p>
+          <strong>${owners.length ? 'Ничего не найдено' : 'Пока нет людей'}</strong>
+          <span>${owners.length ? 'Попробуйте изменить поисковый запрос или фильтр.' : 'Добавьте владельца счетов, чтобы разделять вклады и лимиты АСВ.'}</span>
+          ${!owners.length ? `<p><button type="button" class="primary" data-action="add-person">Добавить человека</button></p>` : ''}
         </div>
       `}
       ${taxLimit ? `<p class="footer-note">Годовой налоговый лимит (${currentYear}): ${formatMoney(taxLimit, 'RUB')}</p>` : ''}
