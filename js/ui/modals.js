@@ -11,7 +11,28 @@ import { bindPasswordToggles, renderPasswordToggleBtn } from './components.js';
 import { accountCardItem } from './views.js';
 
 export function createModalController(ctx) {
-  function ensureOwners(data) {
+  // ─────────────────────────────────────────────────────────────
+  // Персистенция: всегда возвращает Promise, всегда await-ится
+  // ─────────────────────────────────────────────────────────────
+  function persistNow() {
+    try {
+      if (typeof ctx.persist === 'function') {
+        return Promise.resolve(ctx.persist());
+      }
+      if (typeof ctx.save === 'function') {
+        return Promise.resolve(ctx.save());
+      }
+    } catch (err) {
+      console.error('[persistNow] error:', err);
+      return Promise.reject(err);
+    }
+    return Promise.resolve();
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  // Владельцы: не сбрасываем молча, логируем и восстанавливаем
+  // ─────────────────────────────────────────────────────────────
+  function ensureOwners(data, { strict = false } = {}) {
     data.owners ??= [];
     if (!data.owners.length) {
       const fallbackName = String(data.settings?.profile?.name || '').trim() || 'Я';
@@ -24,16 +45,49 @@ export function createModalController(ctx) {
         updatedAt: new Date().toISOString()
       });
     }
+
     const validIds = new Set(data.owners.map(o => o.id));
     const defaultId = data.owners[0].id;
+
     for (const acc of (data.accounts || [])) {
-      if (!acc.ownerId || !validIds.has(acc.ownerId)) {
+      if (!acc.ownerId) {
         acc.ownerId = defaultId;
+        continue;
+      }
+      if (validIds.has(acc.ownerId)) continue;
+
+      // ownerId есть, но владельца нет в списке — это гонка или потерянный владелец.
+      // НЕ сбрасываем молча: логируем и (по умолчанию) оставляем как есть,
+      // чтобы не потерять ссылку. В strict-режиме — сбрасываем, но громко.
+      console.warn(
+        '[ensureOwners] ownerId not found in owners:',
+        { accountId: acc.id, ownerId: acc.ownerId, owners: [...validIds] }
+      );
+
+      if (strict) {
+        acc.ownerId = defaultId;
+      } else {
+        // Восстанавливаем «теневого» владельца, чтобы ссылка не потерялась
+        const restored = {
+          id: acc.ownerId,
+          name: `Владелец ${String(acc.ownerId).slice(0, 8)}`,
+          color: '#94a3b8',
+          comment: 'Восстановлен автоматически',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          _restored: true
+        };
+        data.owners.push(restored);
+        validIds.add(restored.id);
+        console.warn('[ensureOwners] restored owner:', restored);
       }
     }
     return data.owners;
   }
 
+  // ─────────────────────────────────────────────────────────────
+  // Форма человека
+  // ─────────────────────────────────────────────────────────────
   function openPersonForm(id, onSaved = null) {
     const { data, closeModal } = ctx;
     const owners = ensureOwners(data);
@@ -77,6 +131,7 @@ export function createModalController(ctx) {
       const f = new FormData(e.target);
       const name = String(f.get('name') || '').trim();
       if (!name) return toast('Введите имя человека');
+
       const now = new Date().toISOString();
       const payload = {
         name,
@@ -84,6 +139,7 @@ export function createModalController(ctx) {
         comment: String(f.get('comment') || '').trim(),
         updatedAt: now
       };
+
       let savedPerson;
       if (id) {
         Object.assign(p, payload);
@@ -92,13 +148,28 @@ export function createModalController(ctx) {
         savedPerson = { id: uid(), ...payload, createdAt: now };
         data.owners.push(savedPerson);
       }
+
+      try {
+        await persistNow();
+      } catch (err) {
+        console.error('[openPersonForm] persist failed:', err);
+        toast('Не удалось сохранить человека. Проверьте соединение.');
+        return;
+      }
+
       closeModal();
-      await (ctx.persist ? ctx.persist() : ctx.save());
       toast(id ? 'Данные человека обновлены' : 'Человек добавлен');
+
+      // ВАЖНО: onSaved вызывается ПОСЛЕ persist, чтобы новый владелец
+      // уже был в облаке к моменту открытия формы вклада.
       if (typeof onSaved === 'function') onSaved(savedPerson);
+      else ctx.render?.();
     };
   }
 
+  // ─────────────────────────────────────────────────────────────
+  // Смена пароля
+  // ─────────────────────────────────────────────────────────────
   function openAccountPasswordModal() {
     const { supabase, closeModal } = ctx;
     if (!supabase) return toast('Облачный клиент недоступен');
@@ -151,6 +222,9 @@ export function createModalController(ctx) {
     };
   }
 
+  // ─────────────────────────────────────────────────────────────
+  // Форма банка
+  // ─────────────────────────────────────────────────────────────
   function openBankForm(id) {
     const { data, closeModal } = ctx;
     const b = data.banks.find(x => x.id === id) || {};
@@ -163,15 +237,17 @@ export function createModalController(ctx) {
         <label class="wide">Комментарий<textarea name="comment">${esc(b.comment || '')}</textarea></label>
       </div>`
     );
+
     $('#modal-form').onsubmit = async e => {
       e.preventDefault();
-      const f = new FormData(e.target),
-        now = new Date().toISOString(),
-        rawUrl = f.get('url').trim(),
-        url = safeUrl(rawUrl);
+      const f = new FormData(e.target);
+      const now = new Date().toISOString();
+      const rawUrl = String(f.get('url') || '').trim();
+      const url = safeUrl(rawUrl);
       if (rawUrl && !url) return toast('Введите корректную ссылку');
+
       const payload = {
-        name: f.get('name').trim(),
+        name: String(f.get('name') || '').trim(),
         color: f.get('color'),
         url,
         comment: f.get('comment'),
@@ -179,12 +255,24 @@ export function createModalController(ctx) {
       };
       if (id) Object.assign(b, payload);
       else data.banks.push({ id: uid(), ...payload, createdAt: now });
+
+      try {
+        await persistNow();
+      } catch (err) {
+        console.error('[openBankForm] persist failed:', err);
+        toast('Не удалось сохранить банк. Проверьте соединение.');
+        return;
+      }
+
       closeModal();
-      await (ctx.persist ? ctx.persist() : ctx.save());
       toast('Банк сохранён');
+      ctx.render?.();
     };
   }
 
+  // ─────────────────────────────────────────────────────────────
+  // Форма счёта/вклада
+  // ─────────────────────────────────────────────────────────────
   function openAccountForm(id, presetBankId = '', presetOwnerId = '') {
     const { data, log, closeModal, accountCalc, generateAccountMeta, markCalendarOutdated, ownerName } = ctx;
     const owners = ensureOwners(data);
@@ -287,6 +375,7 @@ export function createModalController(ctx) {
       const selectedBank = bankSelect.value;
       openPersonForm(null, created => {
         closeModal();
+        // created уже в data.owners (persist дождались внутри openPersonForm)
         openAccountForm(id, selectedBank, created.id);
       });
     };
@@ -367,15 +456,16 @@ export function createModalController(ctx) {
 
     formEl.onsubmit = async e => {
       e.preventDefault();
-      const f = new FormData(e.target),
-        start = f.get('startDate'),
-        end = f.get('endDate'),
-        rate = Number(normalizeRateString(f.get('rate'))),
-        amount = parseNormalizedNumber(f.get('initialAmount')),
-        rawUrl = f.get('url').trim(),
-        url = safeUrl(rawUrl),
-        selectedOwner = formEl.querySelector('[name="ownerId"]')?.value || f.get('ownerId'),
-        ownerId = String(selectedOwner || owners[0]?.id || 'default_owner');
+      const f = new FormData(e.target);
+      const start = f.get('startDate');
+      const end = f.get('endDate');
+      const rate = Number(normalizeRateString(f.get('rate')));
+      const amount = parseNormalizedNumber(f.get('initialAmount'));
+      const rawUrl = String(f.get('url') || '').trim();
+      const url = safeUrl(rawUrl);
+      // ВАЖНО: ownerId берём из FormData ПЕРВЫМ, без silent fallback на default_owner
+      const rawOwnerId = String(f.get('ownerId') || '').trim();
+      const ownerId = rawOwnerId || ownerSelect.value || a.ownerId || owners[0]?.id || 'default_owner';
 
       if (!f.get('currency')) return toast('Выберите валюту');
       if (rawUrl && !url) return toast('Введите корректную ссылку');
@@ -383,35 +473,51 @@ export function createModalController(ctx) {
       if (!Number.isFinite(rate) || rate < 0 || rate > 100) return toast('Ставка должна быть от 0 до 100%');
       if (end && end < start) return toast('Дата окончания не может быть раньше даты открытия');
 
-      const now = new Date().toISOString(),
-        before = edit ? accountCalc(a).principalBalance : 0,
-        obj = {
-          ...(edit ? a : {}),
-          id: a.id || uid(),
-          ownerId,
-          type: f.get('type'),
-          bankId: f.get('bankId'),
-          name: f.get('name').trim(),
-          url,
-          initialAmount: Math.round(amount * 100),
-          currency: f.get('currency'),
-          rate,
-          startDate: start,
-          endDate: end || null,
-          nextInterestDate: f.get('nextInterestDate') || null,
-          interestPayment: f.get('interestPayment'),
-          capitalization: f.has('capitalization'),
-          tags: f.get('tags').split(',').map(x => x.trim()).filter(Boolean),
-          comment: f.get('comment'),
-          status: a.status || 'active',
-          rateHistory: a.rateHistory || [{ date: start, rate }],
-          createdAt: a.createdAt || now,
-          updatedAt: now
-        };
+      // Проверяем, что ownerId существует; если нет — добавляем «теневого» владельца,
+      // а не сбрасываем на default_owner
+      const validIds = new Set(data.owners.map(o => o.id));
+      if (!validIds.has(ownerId)) {
+        console.warn('[openAccountForm] unknown ownerId on submit:', ownerId);
+        data.owners.push({
+          id: ownerId,
+          name: `Владелец ${String(ownerId).slice(0, 8)}`,
+          color: '#94a3b8',
+          comment: 'Восстановлен при сохранении',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          _restored: true
+        });
+      }
+
+      const now = new Date().toISOString();
+      const before = edit ? accountCalc(a).principalBalance : 0;
+      const obj = {
+        ...(edit ? a : {}),
+        id: a.id || uid(),
+        ownerId,
+        type: f.get('type'),
+        bankId: f.get('bankId'),
+        name: String(f.get('name') || '').trim(),
+        url,
+        initialAmount: Math.round(amount * 100),
+        currency: f.get('currency'),
+        rate,
+        startDate: start,
+        endDate: end || null,
+        nextInterestDate: f.get('nextInterestDate') || null,
+        interestPayment: f.get('interestPayment'),
+        capitalization: f.has('capitalization'),
+        tags: String(f.get('tags') || '').split(',').map(x => x.trim()).filter(Boolean),
+        comment: f.get('comment'),
+        status: a.status || 'active',
+        rateHistory: a.rateHistory || [{ date: start, rate }],
+        createdAt: a.createdAt || now,
+        updatedAt: now
+      };
 
       if (edit) {
         const ix = data.accounts.findIndex(x => x.id === id);
-        if (ix >= 0) data.accounts[ix] = obj;
+        data.accounts[ix] = obj;
         log(id, 'edit', before, accountCalc(obj).principalBalance, `Изменены параметры счёта (${ownerName(ownerId)})`);
         markCalendarOutdated(id);
       } else {
@@ -419,19 +525,31 @@ export function createModalController(ctx) {
         log(obj.id, 'create', 0, obj.initialAmount, `Создан счёт (${ownerName(ownerId)})`);
       }
 
+      try {
+        await persistNow();
+      } catch (err) {
+        console.error('[openAccountForm] persist failed:', err);
+        toast('Не удалось сохранить счёт. Проверьте соединение.');
+        return;
+      }
+
       closeModal();
-      await (ctx.persist ? ctx.persist() : ctx.save());
       toast('Счёт сохранён');
+      ctx.render?.();
     };
   }
 
+  // ─────────────────────────────────────────────────────────────
+  // Форма транзакции
+  // ─────────────────────────────────────────────────────────────
   function openTransactionForm(id, type) {
     const { data, log, closeModal, accountCalc, markCalendarOutdated } = ctx;
     const a = data.accounts.find(x => x.id === id);
     if (!a) return;
     const labels = { deposit: 'Пополнение', withdraw: 'Снятие', adjustment: 'Корректировка остатка', rate: 'Изменить ставку' };
-    const isRate = type === 'rate',
-      isAdj = type === 'adjustment';
+    const isRate = type === 'rate';
+    const isAdj = type === 'adjustment';
+
     ctx.openModal(
       labels[type],
       `<div class="form-grid"><label>Дата<input name="date" type="date" value="${today()}" required></label><label>${isRate ? 'Новая ставка, %' : 'Сумма'}<input id="tx-amount-input" name="amount" type="text" inputmode="decimal" placeholder="${isRate ? '16.5' : '50 000'}" required></label><label class="wide">Комментарий${isAdj ? ' (обязательно)' : ''}<textarea name="comment" ${isAdj ? 'required' : ''}></textarea></label></div>`
@@ -446,12 +564,14 @@ export function createModalController(ctx) {
 
     $('#modal-form').onsubmit = async e => {
       e.preventDefault();
-      const f = new FormData(e.target),
-        date = f.get('date'),
-        v = isRate ? Number(normalizeRateString(f.get('amount'))) : parseNormalizedNumber(f.get('amount')),
-        comment = f.get('comment').trim();
+      const f = new FormData(e.target);
+      const date = f.get('date');
+      const v = isRate ? Number(normalizeRateString(f.get('amount'))) : parseNormalizedNumber(f.get('amount'));
+      const comment = String(f.get('comment') || '').trim();
+
       if (date < a.startDate) return toast('Дата операции не может быть раньше даты открытия');
       if (!Number.isFinite(v) || v < 0 || (type !== 'rate' && v <= 0)) return toast('Введите корректную сумму или ставку');
+
       if (type === 'rate') {
         if (v > 100) return toast('Ставка должна быть от 0 до 100%');
         const prevRate = Number(a.rate ?? 0);
@@ -460,8 +580,8 @@ export function createModalController(ctx) {
         a.rateHistory.push({ date, rate: v });
         log(id, 'rate', prevRate, v, comment || 'Изменена ставка');
       } else {
-        const before = accountCalc(a).principalBalance,
-          tx = { id: uid(), accountId: id, date, type, amount: Math.round(v * 100), comment, createdAt: new Date().toISOString() };
+        const before = accountCalc(a).principalBalance;
+        const tx = { id: uid(), accountId: id, date, type, amount: Math.round(v * 100), comment, createdAt: new Date().toISOString() };
         if (isAdj) {
           tx.amount = Math.round(v * 100);
           tx.type = 'adjustment';
@@ -474,22 +594,34 @@ export function createModalController(ctx) {
       }
       a.updatedAt = new Date().toISOString();
       markCalendarOutdated(id);
+
+      try {
+        await persistNow();
+      } catch (err) {
+        console.error('[openTransactionForm] persist failed:', err);
+        toast('Не удалось сохранить операцию. Проверьте соединение.');
+        return;
+      }
+
       closeModal();
-      await (ctx.persist ? ctx.persist() : ctx.save());
       toast('Операция сохранена');
+      ctx.render?.();
     };
   }
 
+  // ─────────────────────────────────────────────────────────────
+  // Детальный просмотр (без изменений по логике)
+  // ─────────────────────────────────────────────────────────────
   function openDetailView(id) {
     const { data, accountCalc, bankName, ownerName, closeModal } = ctx;
     const a = data.accounts.find(x => x.id === id);
     if (!a) return;
-    const c = accountCalc(a),
-      tx = data.transactions.filter(t => t.accountId === id).sort((x, y) => y.date.localeCompare(x.date)),
-      hist = data.history.filter(h => h.accountId === id),
-      bankObj = data.banks.find(b => b.id === a.bankId),
-      linkUrl = a.url || bankObj?.url || '',
-      linkLabel = a.url ? 'Открыть вклад ↗' : (bankObj?.url ? `Сайт банка (${esc(bankObj.name)}) ↗` : '');
+    const c = accountCalc(a);
+    const tx = data.transactions.filter(t => t.accountId === id).sort((x, y) => y.date.localeCompare(x.date));
+    const hist = data.history.filter(h => h.accountId === id);
+    const bankObj = data.banks.find(b => b.id === a.bankId);
+    const linkUrl = a.url || bankObj?.url || '';
+    const linkLabel = a.url ? 'Открыть вклад ↗' : (bankObj?.url ? `Сайт банка (${esc(bankObj.name)}) ↗` : '');
 
     ctx.openModal(
       esc(a.name),
@@ -529,6 +661,9 @@ export function createModalController(ctx) {
     };
   }
 
+  // ─────────────────────────────────────────────────────────────
+  // История (без изменений по логике)
+  // ─────────────────────────────────────────────────────────────
   function openHistoryDetailView(id) {
     const { data, hideBalances, bankName, ownerName, closeModal } = ctx;
     const h = data.history.find(x => x.id === id);
@@ -667,6 +802,9 @@ export function createModalController(ctx) {
     };
   }
 
+  // ─────────────────────────────────────────────────────────────
+  // Модалка банка со счетами
+  // ─────────────────────────────────────────────────────────────
   function openBankAccountsModal(bankId) {
     const { data, hideBalances, accountCalc, ownerName } = ctx;
     ensureOwners(data);
