@@ -11,7 +11,6 @@ export const CBR_MAX_RATES = {
 export function getAnnualTaxLimit(year = new Date().getFullYear(), customLimitKopecks = 0) {
   if (Number(customLimitKopecks) > 0) return Number(customLimitKopecks);
   const peakRate = CBR_MAX_RATES[year] ?? CBR_MAX_RATES[2026];
-  // 1 000 000 ₽ (100 000 000 коп.) * пик ключевой ставки %
   return Math.round(100000000 * (peakRate / 100));
 }
 
@@ -77,28 +76,16 @@ function addMonthsAnchorUTC(anchorIso, monthsToAdd) {
   return toIsoUTC(new Date(Date.UTC(targetYear, targetMonth, clampedDay)));
 }
 
-/**
- * Точный расчёт процентов по методике ЦБ РФ / российских банков:
- * - день открытия вклада не включается в расчёт процентов, день закрытия включается;
- * - при переходе через границу года база (365/366) применяется отдельно к дням каждого года;
- * - поддерживается ежедневная, ежемесячная (в дату открытия или в последний день месяца для НС),
- *   ежеквартальная капитализация и выплата в конце срока (простые проценты).
- */
 export function calculateAccount(account, allTransactions = []) {
   const todayIso = new Date().toISOString().slice(0, 10);
   const startIso = String(account.startDate || todayIso).slice(0, 10);
   const endIso = account.endDate ? String(account.endDate).slice(0, 10) : null;
   const isSavings = account.type === 'savings';
 
-  // Текущая дата отсечения для фактического тела вклада
   const activeCapIso = account.status === 'closed' && account.closedAt
     ? String(account.closedAt).slice(0, 10)
     : (endIso && endIso < todayIso ? endIso : todayIso);
 
-  // Дата окончания прогноза:
-  // - если задана endDate -> используем её;
-  // - если это накопительный счёт без endDate -> считаем до конца текущего месяца (или месяца открытия, если он в будущем);
-  // - для остальных бессрочных счетов -> 1 год.
   const baseHorizonIso = activeCapIso > startIso ? activeCapIso : startIso;
   const targetEndIso = endIso || (isSavings
     ? endOfMonthUTC(baseHorizonIso)
@@ -108,7 +95,6 @@ export function calculateAccount(account, allTransactions = []) {
     .filter(t => t.accountId === account.id)
     .sort((a, b) => String(a.date).localeCompare(String(b.date)));
 
-  // Проверяем корректировку остатка
   const adjustments = txs.filter(t => t.type === 'adjustment' && t.date <= activeCapIso);
   let basePrincipal = Number(account.initialAmount || 0);
   let calcStartIso = startIso;
@@ -119,7 +105,6 @@ export function calculateAccount(account, allTransactions = []) {
     calcStartIso = String(lastAdj.date).slice(0, 10);
   }
 
-  // Тело вклада на сегодня (без начисленных процентов)
   let currentPrincipal = basePrincipal;
   for (const t of txs) {
     if (t.date < calcStartIso || t.date > activeCapIso) continue;
@@ -127,7 +112,6 @@ export function calculateAccount(account, allTransactions = []) {
     else if (t.type === 'withdraw') currentPrincipal = Math.max(0, currentPrincipal - Number(t.amount || 0));
   }
 
-  // Карта операций по датам
   const txByDate = new Map();
   for (const t of txs) {
     if (t.type === 'adjustment' || t.date < calcStartIso) continue;
@@ -136,7 +120,6 @@ export function calculateAccount(account, allTransactions = []) {
     txByDate.set(t.date, list);
   }
 
-  // История ставок по датам
   const rateChanges = [...(account.rateHistory || [])]
     .filter(r => r.date)
     .sort((a, b) => String(a.date).localeCompare(String(b.date)));
@@ -150,7 +133,6 @@ export function calculateAccount(account, allTransactions = []) {
     return r;
   };
 
-  // Предрасчёт дат капитализации
   const capDates = new Set();
   const freq = account.interestPayment || 'end';
   const hasCap = Boolean(account.capitalization) || freq === 'daily';
@@ -179,14 +161,12 @@ export function calculateAccount(account, allTransactions = []) {
     let cursor = parseIsoUTC(calcStartIso);
     const finishDate = parseIsoUTC(finishIso);
 
-    // В день открытия проценты не начисляются; идём со следующего дня по день закрытия включительно
     while (cursor < finishDate) {
       cursor = addDaysUTC(cursor, 1);
       const iso = toIsoUTC(cursor);
       const year = cursor.getUTCFullYear();
       const rate = getRateOn(iso);
 
-      // Проценты начисляются на остаток на начало дня
       const dailyInterest = (principal * (rate / 100)) / daysInYear(year);
       totalInterest += dailyInterest;
 
@@ -200,7 +180,6 @@ export function calculateAccount(account, allTransactions = []) {
         }
       }
 
-      // Применяем пополнения/снятия, совершённые в этот день (влияют со следующего дня)
       const dayTxs = txByDate.get(iso);
       if (dayTxs) {
         for (const t of dayTxs) {
@@ -210,7 +189,6 @@ export function calculateAccount(account, allTransactions = []) {
       }
     }
 
-    // В конце срока / периода остаток некапитализированных процентов присоединяется
     const totalBalance = Math.round(principal + uncapitalized);
     const accruedInterest = Math.round(totalInterest);
 
@@ -226,17 +204,110 @@ export function calculateAccount(account, allTransactions = []) {
     : Number(account.rate || 0);
 
   return {
-    // Тело вклада без процентов (для «Общего капитала» на главной)
     principalBalance: Math.round(currentPrincipal),
-    // Текущий баланс с учётом начисленных на сегодня процентов
     currentBalance: todaySim.totalBalance,
-    // Проценты, начисленные на текущую дату
     interestAccrued: todaySim.accruedInterest,
-    // Проценты к концу срока / конца месяца (для накопительного счёта)
     interest: endSim.accruedInterest,
     netProfit: endSim.accruedInterest,
-    // Итоговая сумма к окончанию срока / конца месяца
     finalBalance: endSim.totalBalance,
     effectiveRate
+  };
+}
+
+/**
+ * Считает лимит АСВ (1,4 млн ₽) для конкретного человека в конкретном банке
+ * по активным рублёвым счетам/вкладам.
+ */
+export function calculatePersonBankLimit(accounts, transactions, ownerId, bankId) {
+  const matching = (accounts || []).filter(a =>
+    a.status === 'active' &&
+    a.currency === 'RUB' &&
+    (a.ownerId || 'default_owner') === ownerId &&
+    (a.bankId || '') === (bankId || '')
+  );
+
+  const totalRub = matching.reduce((sum, a) => sum + calculateAccount(a, transactions).principalBalance, 0);
+  const limit = ASV_INSURANCE_LIMIT;
+  const remaining = limit - totalRub;
+  const pct = limit > 0 ? Math.min(100, Math.round((totalRub / limit) * 100)) : 0;
+
+  return {
+    ownerId,
+    bankId: bankId || '',
+    accountsCount: matching.length,
+    totalRub,
+    limit,
+    remaining,
+    exceeded: remaining < 0 ? Math.abs(remaining) : 0,
+    pct
+  };
+}
+
+/**
+ * Сводка по человеку: суммы по валютам, общая прибыль к сроку, начисленные проценты,
+ * ориентировочный доход в месяц и разбивка лимитов АСВ по банкам.
+ */
+export function calculatePersonSummary(data, ownerId, preferredCurrency = 'RUB') {
+  const accounts = (data?.accounts || []).filter(
+    a => a.status === 'active' && (a.ownerId || 'default_owner') === ownerId
+  );
+  const transactions = data?.transactions || [];
+  const banks = data?.banks || [];
+
+  const totalsByCurrency = {};
+  const profitByCurrency = {};
+  const accruedByCurrency = {};
+  const monthlyByCurrency = {};
+
+  for (const a of accounts) {
+    const c = calculateAccount(a, transactions);
+    const curr = a.currency || 'RUB';
+    totalsByCurrency[curr] = (totalsByCurrency[curr] || 0) + c.principalBalance;
+    profitByCurrency[curr] = (profitByCurrency[curr] || 0) + c.netProfit;
+    accruedByCurrency[curr] = (accruedByCurrency[curr] || 0) + c.interestAccrued;
+    const monthlyEst = Math.round((c.principalBalance * (Number(a.rate || 0) / 100)) / 12);
+    monthlyByCurrency[curr] = (monthlyByCurrency[curr] || 0) + monthlyEst;
+  }
+
+  const currencies = Object.keys(totalsByCurrency);
+  const primaryCurrency = totalsByCurrency[preferredCurrency] !== undefined
+    ? preferredCurrency
+    : (currencies[0] || preferredCurrency || 'RUB');
+
+  const bankIds = [...new Set(
+    accounts
+      .filter(a => a.currency === 'RUB')
+      .map(a => a.bankId || '')
+  )];
+
+  const bankLimits = bankIds
+    .map(bId => {
+      const lim = calculatePersonBankLimit(accounts, transactions, ownerId, bId);
+      const bObj = banks.find(b => b.id === bId);
+      return {
+        ...lim,
+        bankName: bObj?.name || 'Без банка',
+        bankColor: bObj?.color || '#3390ec'
+      };
+    })
+    .sort((a, b) => b.totalRub - a.totalRub);
+
+  const exceededBanksCount = bankLimits.filter(x => x.exceeded > 0).length;
+
+  return {
+    ownerId,
+    accounts,
+    accountsCount: accounts.length,
+    primaryCurrency,
+    primaryTotal: totalsByCurrency[primaryCurrency] || 0,
+    primaryProfit: profitByCurrency[primaryCurrency] || 0,
+    primaryAccrued: accruedByCurrency[primaryCurrency] || 0,
+    primaryMonthly: monthlyByCurrency[primaryCurrency] || 0,
+    totalsByCurrency,
+    profitByCurrency,
+    accruedByCurrency,
+    monthlyByCurrency,
+    bankLimits,
+    exceededBanksCount
   };
 }
