@@ -13,8 +13,22 @@ export async function signInEmail(supabase, email, password) {
   return data.user;
 }
 
-export async function signUpEmail(supabase, email, password) {
-  const { data, error } = await supabase.auth.signUp({ email, password });
+export async function signUpEmail(supabase, email, password, fullName = '') {
+  const options = fullName
+    ? { data: { full_name: fullName, name: fullName } }
+    : undefined;
+  const { data, error } = await supabase.auth.signUp({ email, password, options });
+  if (error) throw error;
+  return { user: data.user, session: data.session };
+}
+
+export async function sendPasswordRecovery(supabase, email, redirectTo) {
+  const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
+  if (error) throw error;
+}
+
+export async function updateAccountPassword(supabase, newPassword) {
+  const { data, error } = await supabase.auth.updateUser({ password: newPassword });
   if (error) throw error;
   return data.user;
 }
@@ -25,8 +39,8 @@ export async function signOutCloud(supabase) {
 }
 
 /**
- * Загружает данные пользователя из Supabase и при наличии локальных данных
- * аккуратно объединяет их через mergeData.
+ * Загружает данные пользователя из Supabase.
+ * Если переданы локальные данные и в облаке уже есть запись — объединяет через mergeData.
  */
 export async function pullCloudData(supabase, localData = null) {
   const user = await getSessionUser(supabase);
@@ -40,8 +54,9 @@ export async function pullCloudData(supabase, localData = null) {
 
   if (error) throw error;
 
+  const hasRemote = row && row.data && typeof row.data === 'object' && Object.keys(row.data).length > 0;
   const baseLocal = localData ? { ...blankData(), ...localData } : null;
-  const remoteData = row?.data ? { ...blankData(), ...row.data } : null;
+  const remoteData = hasRemote ? { ...blankData(), ...row.data } : null;
 
   if (remoteData && baseLocal) {
     return mergeData(baseLocal, remoteData);
@@ -50,7 +65,7 @@ export async function pullCloudData(supabase, localData = null) {
 }
 
 /**
- * Отправляет текущий объект data в таблицу user_data.
+ * Мгновенно сохраняет текущее состояние data в public.user_data.
  */
 export async function pushCloudData(supabase, currentData) {
   if (!currentData) return;
