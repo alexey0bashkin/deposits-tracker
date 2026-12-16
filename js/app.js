@@ -1,5 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+import { showPreloader, hidePreloader } from './ui/preloader.js';
+
 const supabase = createClient(
   'https://jkvxssfzntosafcrtbbm.supabase.co',
   'sb_publishable_qUKtp8nNbDJ9sj7owJsU_Q_5Q5MoeU6',
@@ -359,6 +361,7 @@ async function handleCloudSignOut() {
 }
 
 function renderAuthScreen(initialMode = 'login') {
+  hidePreloader();
   detachLockKeys();
   const app = $('#app');
   let mode = isRecoveryMode ? 'recovery_new_pass' : initialMode;
@@ -974,6 +977,7 @@ const modals = createModalController({
 
 function render() {
   if (!data) return;
+  hidePreloader();
   data = normalizeStateData(data);
   const app = $('#app');
 
@@ -1674,6 +1678,7 @@ async function setup() {
 }
 
 function lockScreen(autoBio = false) {
+  hidePreloader();
   detachLockKeys();
   if (!cloudUser) {
     renderAuthScreen('login');
@@ -2177,6 +2182,7 @@ if ('caches' in window) {
 }
 
 applyTheme(localStorage.getItem('dt_theme') || 'auto');
+showPreloader('Загрузка приложения…');
 installGlobal();
 installSwipeRefresh();
 setup();
