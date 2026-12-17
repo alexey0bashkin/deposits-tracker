@@ -126,6 +126,7 @@ let data = null,
   password = '',
   cloudUser = null,
   isRecoveryMode = false,
+  isSessionUnlocked = false,
   page = 'dashboard',
   selectedPersonId = null,
   modalStack = [],
@@ -264,7 +265,7 @@ async function flushPendingPersistence(timeoutMs = 2500) {
 }
 
 async function pullCloudChanges(silent = true) {
-  if (!data || !cloudUser || isPullingCloud || isSyncingCloud || isAuthenticating || isSigningOut) return false;
+  if (!data || !cloudUser || !isSessionUnlocked || isPullingCloud || isSyncingCloud || isAuthenticating || isSigningOut) return false;
   if (modalStack.length > 0) return false;
   if (Date.now() - lastLocalSaveAt < 25000) return false;
 
@@ -360,6 +361,7 @@ async function handleCloudSignOut() {
     await signOutCloud(supabase);
     cloudUser = null;
     data = null;
+    isSessionUnlocked = false;
     modalStack = [];
     setSessionPin('');
     toast('Вы вышли из аккаунта');
@@ -561,6 +563,13 @@ async function afterAuthenticated(initialName = '') {
   }
 
   await pushCloudData(supabase, data);
+
+  if (hasVault() && !isSessionUnlocked) {
+    lockScreen(true);
+    return;
+  }
+
+  isSessionUnlocked = true;
   render();
   scheduleLock();
   if (!data.onboarded) onboarding();
@@ -1704,6 +1713,7 @@ async function action(act, id, el = null) {
       break;
     }
     case 'lock':
+      isSessionUnlocked = false;
       await save();
       lockScreen(false);
       break;
@@ -1758,6 +1768,7 @@ async function setup() {
 
   if (!cloudUser) {
     data = null;
+    isSessionUnlocked = false;
     renderAuthScreen('login');
     return;
   }
@@ -1773,6 +1784,7 @@ function lockScreen(autoBio = false) {
     return;
   }
 
+  isSessionUnlocked = false;
   setSessionPin('');
   const savedData = data ? structuredClone(data) : null;
   password = '';
@@ -1815,6 +1827,7 @@ function lockScreen(autoBio = false) {
         const remote = await pullCloudData(supabase, data);
         if (remote) data = normalizeStateData(remote);
       } catch {}
+      isSessionUnlocked = true;
       render();
       scheduleLock();
     };
@@ -1847,6 +1860,8 @@ function lockScreen(autoBio = false) {
       } catch {}
       data = merged;
       password = pinToTry;
+      isSessionUnlocked = true;
+      lastActivity = Date.now();
       setSessionPin(pinToTry);
       render();
       scheduleLock();
@@ -1876,6 +1891,8 @@ function lockScreen(autoBio = false) {
       } catch {}
       data = merged;
       password = res.password;
+      isSessionUnlocked = true;
+      lastActivity = Date.now();
       setSessionPin(res.password);
       render();
       scheduleLock();
@@ -1940,6 +1957,7 @@ function scheduleLock() {
   if (mins <= 0) return;
   lockTimer = setTimeout(() => {
     if (data && cloudUser) {
+      isSessionUnlocked = false;
       save();
       lockScreen(true);
     }
@@ -1971,6 +1989,7 @@ function changePassword() {
     if (nextP.length < 4) return toast('Новый PIN-код должен содержать минимум 4 цифры');
     if (nextP !== confP) return toast('Новые PIN-коды не совпадают');
     password = nextP;
+    isSessionUnlocked = true;
     setSessionPin(nextP);
     localStorage.setItem('dt_pin_len', String(nextP.length));
     await writeVaultQueued(structuredClone(data), password);
@@ -2188,7 +2207,7 @@ function installSwipeRefresh() {
 function installGlobal() {
   document.addEventListener('pointerdown', () => {
     lastActivity = Date.now();
-    if (data) scheduleLock();
+    if (data && isSessionUnlocked) scheduleLock();
   });
   document.addEventListener('click', e => {
     if (!e.target.closest('.tg-select')) closeAllDropdowns();
@@ -2197,7 +2216,7 @@ function installGlobal() {
     if (!e.target.closest?.('.tg-select-menu')) closeAllDropdowns();
   }, true);
   document.addEventListener('keydown', e => {
-    if (!data) return;
+    if (!data || !isSessionUnlocked) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       if (page === 'banks') {
@@ -2225,9 +2244,10 @@ function installGlobal() {
     if (!data || isAuthenticating || isSigningOut) return;
     if (document.hidden) {
       save();
-    } else {
+    } else if (isSessionUnlocked) {
       const mins = Number(data?.settings?.security?.autoLock ?? 5);
       if (mins > 0 && Date.now() - lastActivity >= mins * 60000) {
+        isSessionUnlocked = false;
         lockScreen(true);
       } else {
         scheduleLock();
@@ -2236,12 +2256,12 @@ function installGlobal() {
     }
   });
   window.addEventListener('focus', () => {
-    if (data && cloudUser && !document.hidden && !isAuthenticating && !isSigningOut) {
+    if (data && cloudUser && isSessionUnlocked && !document.hidden && !isAuthenticating && !isSigningOut) {
       pullCloudChanges(true);
     }
   });
   setInterval(() => {
-    if (data && cloudUser && !document.hidden && !isAuthenticating && !isSigningOut) {
+    if (data && cloudUser && isSessionUnlocked && !document.hidden && !isAuthenticating && !isSigningOut) {
       pullCloudChanges(true);
     }
   }, 25000);
@@ -2260,6 +2280,7 @@ supabase.auth.onAuthStateChange((event, session) => {
   if (event === 'SIGNED_OUT' && !isSigningOut) {
     cloudUser = null;
     data = null;
+    isSessionUnlocked = false;
     renderAuthScreen('login');
   } else if (session?.user) {
     cloudUser = session.user;
@@ -2274,7 +2295,7 @@ if ('caches' in window) {
 }
 
 applyTheme(localStorage.getItem('dt_theme') || 'auto');
-showPreloader('Загрузка');
+showPreloader();
 installGlobal();
 installSwipeRefresh();
 setup();
