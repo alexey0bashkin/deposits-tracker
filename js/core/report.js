@@ -1,4 +1,6 @@
 // js/core/report.js
+import { PDFDocument, rgb } from 'https://esm.sh/pdf-lib@1.17.1';
+import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1';
 import {
   calculateAccount,
   calculatePersonBankLimit,
@@ -6,7 +8,36 @@ import {
   formatDate,
   ASV_INSURANCE_LIMIT
 } from './calculations.js';
-import { TYPE_NAMES, today } from './utils.js';
+import { TYPE_NAMES, today, toast } from './utils.js';
+
+const FONT_URL = './assets/fonts/Roboto-Regular.ttf';
+let cachedFontBytes = null;
+let fontLoadingPromise = null;
+
+/**
+ * Предзагружает кириллический TTF-шрифт в память, чтобы PDF собирался моментально.
+ * Можно вызвать при старте приложения: prefetchReportFont().
+ */
+export function prefetchReportFont() {
+  if (cachedFontBytes) return Promise.resolve(cachedFontBytes);
+  if (fontLoadingPromise) return fontLoadingPromise;
+
+  fontLoadingPromise = fetch(FONT_URL, { cache: 'force-cache' })
+    .then(res => {
+      if (!res.ok) throw new Error(`Шрифт не найден (${res.status})`);
+      return res.arrayBuffer();
+    })
+    .then(buf => {
+      cachedFontBytes = new Uint8Array(buf);
+      return cachedFontBytes;
+    })
+    .catch(err => {
+      fontLoadingPromise = null;
+      throw err;
+    });
+
+  return fontLoadingPromise;
+}
 
 const TX_TYPE_LABELS = {
   deposit: 'Пополнение',
@@ -19,13 +50,6 @@ const STATUS_LABELS = {
   active: 'Активен',
   archived: 'В архиве',
   closed: 'Закрыт'
-};
-
-const INTEREST_PAYMENT_LABELS = {
-  end: 'В конце срока',
-  monthly: 'Ежемесячно',
-  quarterly: 'Ежеквартально',
-  daily: 'Ежедневно'
 };
 
 function formatDateTimeRu(iso) {
@@ -89,14 +113,22 @@ function downloadBlob(blob, fileName) {
 }
 
 /**
- * Подготавливает структурированные данные отчёта для сборки PDF.
+ * Быстро собирает векторный PDF с кириллицей и возвращает Blob.
  */
-export function buildReportData(data, generatedAt = new Date().toISOString()) {
+export async function generatePDFBlob(data, generatedAt = new Date().toISOString()) {
+  const fontBytes = await prefetchReportFont();
+
+  const pdfDoc = await PDFDocument.create();
+  pdfDoc.registerFontkit(fontkit);
+  const font = await pdfDoc.embedFont(fontBytes, { subset: true });
+
   const banks = Array.isArray(data?.banks) ? data.banks : [];
   const owners = Array.isArray(data?.owners) ? data.owners : [];
   const accounts = Array.isArray(data?.accounts) ? data.accounts : [];
   const transactions = Array.isArray(data?.transactions) ? data.transactions : [];
   const settings = data?.settings || {};
+  const profileName = String(settings?.profile?.name || '').trim() || 'Не указано';
+  const currency = settings?.currency || 'RUB';
 
   const activeAccounts = accounts.filter(a => a.status === 'active');
 
@@ -111,40 +143,180 @@ export function buildReportData(data, generatedAt = new Date().toISOString()) {
     profitByCurrency[curr] = (profitByCurrency[curr] || 0) + c.netProfit;
   }
 
-  const ownerName = id =>
-    owners.find(o => o.id === id)?.name || owners[0]?.name || 'Без владельца';
-  const bankName = id =>
-    banks.find(b => b.id === id)?.name || 'Без банка';
-  const accountName = id =>
-    accounts.find(a => a.id === id)?.name || 'Счёт удалён';
+  const ownerName = id => owners.find(o => o.id === id)?.name || owners[0]?.name || 'Без владельца';
+  const bankName = id => banks.find(b => b.id === id)?.name || 'Без банка';
+  const accountName = id => accounts.find(a => a.id === id)?.name || 'Счёт удалён';
 
-  const ownersSummary = owners.map(o => {
-    const oAccs = activeAccounts.filter(a => (a.ownerId || owners[0]?.id) === o.id);
-    const sumMap = {};
-    const profMap = {};
-    for (const a of oAccs) {
-      const c = calculateAccount(a, transactions);
-      const curr = a.currency || 'RUB';
-      sumMap[curr] = (sumMap[curr] || 0) + c.principalBalance;
-      profMap[curr] = (profMap[curr] || 0) + c.netProfit;
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+  const marginX = 28;
+  const marginTop = 32;
+  const marginBottom = 28;
+  const contentWidth = pageWidth - marginX * 2;
+
+  let page = pdfDoc.addPage([pageWidth, pageHeight]);
+  let y = pageHeight - marginTop;
+
+  const ensureSpace = needed => {
+    if (y - needed < marginBottom) {
+      page = pdfDoc.addPage([pageWidth, pageHeight]);
+      y = pageHeight - marginTop;
     }
-    return {
-      name: o.name,
-      activeCount: oAccs.length,
-      principalText: formatTotalsMap(sumMap),
-      profitText: formatTotalsMap(profMap),
-      comment: o.comment || '—'
-    };
-  });
+  };
 
-  const banksSummary = banks
+  const drawText = (text, x, topY, size = 9, color = rgb(0.06, 0.09, 0.16)) => {
+    const clean = String(text ?? '');
+    page.drawText(clean, {
+      x,
+      y: topY - size,
+      size,
+      font,
+      color
+    });
+  };
+
+  const drawSectionTitle = title => {
+    ensureSpace(24);
+    y -= 10;
+    drawText(title, marginX, y, 11, rgb(0.12, 0.16, 0.23));
+    y -= 14;
+    page.drawLine({
+      start: { x: marginX, y: y + 2 },
+      end: { x: pageWidth - marginX, y: y + 2 },
+      thickness: 0.7,
+      color: rgb(0.88, 0.91, 0.94)
+    });
+    y -= 6;
+  };
+
+  const drawTable = (headers, rows, colWidths) => {
+    const rowHeight = 15;
+    const headerHeight = 17;
+
+    const drawHeader = () => {
+      ensureSpace(headerHeight + rowHeight);
+      page.drawRectangle({
+        x: marginX,
+        y: y - headerHeight + 2,
+        width: contentWidth,
+        height: headerHeight,
+        color: rgb(0.12, 0.16, 0.23)
+      });
+      let cx = marginX + 4;
+      headers.forEach((h, idx) => {
+        drawText(h, cx, y - 3, 8, rgb(1, 1, 1));
+        cx += colWidths[idx];
+      });
+      y -= headerHeight;
+    };
+
+    drawHeader();
+
+    rows.forEach((cells, rIdx) => {
+      if (y - rowHeight < marginBottom) {
+        page = pdfDoc.addPage([pageWidth, pageHeight]);
+        y = pageHeight - marginTop;
+        drawHeader();
+      }
+
+      if (rIdx % 2 === 1) {
+        page.drawRectangle({
+          x: marginX,
+          y: y - rowHeight + 2,
+          width: contentWidth,
+          height: rowHeight,
+          color: rgb(0.97, 0.98, 0.99)
+        });
+      }
+
+      page.drawRectangle({
+        x: marginX,
+        y: y - rowHeight + 2,
+        width: contentWidth,
+        height: rowHeight,
+        borderColor: rgb(0.8, 0.84, 0.88),
+        borderWidth: 0.5
+      });
+
+      let cx = marginX + 4;
+      cells.forEach((val, idx) => {
+        const maxWidth = colWidths[idx] - 8;
+        let str = String(val ?? '—');
+        while (str.length > 1 && font.widthOfTextAtSize(str, 7.8) > maxWidth) {
+          str = str.slice(0, -2) + '…';
+        }
+        drawText(str, cx, y - 3, 7.8);
+        cx += colWidths[idx];
+      });
+
+      y -= rowHeight;
+    });
+
+    y -= 6;
+  };
+
+  // Шапка отчёта
+  drawText('Капитал — отчёт по вкладам и счетам', marginX, y, 15, rgb(0.06, 0.09, 0.16));
+  drawText(`Дата: ${formatDateTimeRu(generatedAt)}`, pageWidth - marginX - 135, y, 8.5, rgb(0.3, 0.36, 0.45));
+  y -= 17;
+  drawText(
+    `Профиль: ${profileName} · Валюта: ${currency} · Владельцев: ${owners.length} · Банков: ${banks.length} · Счетов: ${accounts.length} · Операций: ${transactions.length}`,
+    marginX,
+    y,
+    8.5,
+    rgb(0.3, 0.36, 0.45)
+  );
+  y -= 10;
+  page.drawLine({
+    start: { x: marginX, y },
+    end: { x: pageWidth - marginX, y },
+    thickness: 1.5,
+    color: rgb(0.11, 0.31, 0.85)
+  });
+  y -= 14;
+
+  // Итоги
+  drawText(
+    `Активное тело: ${formatTotalsMap(totalsByCurrency)}   |   Начислено сегодня: +${formatTotalsMap(accruedByCurrency)}   |   Прибыль к сроку: +${formatTotalsMap(profitByCurrency)}`,
+    marginX,
+    y,
+    9,
+    rgb(0.08, 0.5, 0.24)
+  );
+  y -= 14;
+
+  // 1. Владельцы
+  drawSectionTitle(`1. Сводка по владельцам (${owners.length})`);
+  drawTable(
+    ['Владелец', 'Счетов', 'Тело вкладов', 'Прибыль к сроку', 'Комментарий'],
+    owners.map(o => {
+      const oAccs = activeAccounts.filter(a => (a.ownerId || owners[0]?.id) === o.id);
+      const sumMap = {};
+      const profMap = {};
+      for (const a of oAccs) {
+        const c = calculateAccount(a, transactions);
+        const curr = a.currency || 'RUB';
+        sumMap[curr] = (sumMap[curr] || 0) + c.principalBalance;
+        profMap[curr] = (profMap[curr] || 0) + c.netProfit;
+      }
+      return [
+        o.name,
+        String(oAccs.length),
+        formatTotalsMap(sumMap),
+        formatTotalsMap(profMap),
+        o.comment || '—'
+      ];
+    }),
+    [115, 50, 125, 125, contentWidth - 415]
+  );
+
+  // 2. Банки (от больших сумм к меньшим)
+  drawSectionTitle(`2. Банки и лимит АСВ (${banks.length})`);
+  const sortedBanks = banks
     .map(b => {
       const bAccs = activeAccounts.filter(a => a.bankId === b.id);
       const rubAccs = bAccs.filter(a => (a.currency || 'RUB') === 'RUB');
-      const rubTotal = rubAccs.reduce(
-        (s, a) => s + calculateAccount(a, transactions).principalBalance,
-        0
-      );
+      const rubTotal = rubAccs.reduce((s, a) => s + calculateAccount(a, transactions).principalBalance, 0);
       const ownerIds = [...new Set(rubAccs.map(a => a.ownerId || owners[0]?.id || 'default_owner'))];
       const exceededOwners = ownerIds.filter(
         oId => calculatePersonBankLimit(accounts, transactions, oId, b.id).exceeded > 0
@@ -157,18 +329,24 @@ export function buildReportData(data, generatedAt = new Date().toISOString()) {
           : exceededOwners > 0
             ? `Превышен у ${exceededOwners} чел.`
             : `В лимите (свободно ${formatMoney(free, 'RUB')})`;
-
-      return {
-        name: b.name,
-        activeCount: bAccs.length,
-        rubTotal,
-        rubTotalText: formatMoney(rubTotal, 'RUB'),
-        statusText,
-        comment: b.comment || b.url || '—'
-      };
+      return { b, count: bAccs.length, rubTotal, statusText };
     })
-    .sort((a, b) => b.rubTotal - a.rubTotal || a.name.localeCompare(b.name, 'ru'));
+    .sort((a, b) => b.rubTotal - a.rubTotal || a.b.name.localeCompare(b.b.name, 'ru'));
 
+  drawTable(
+    ['Банк', 'Счетов', 'Сумма в ₽', 'Статус АСВ', 'Комментарий / ссылка'],
+    sortedBanks.map(({ b, count, rubTotal, statusText }) => [
+      b.name,
+      String(count),
+      formatMoney(rubTotal, 'RUB'),
+      statusText,
+      b.comment || b.url || '—'
+    ]),
+    [105, 45, 95, 155, contentWidth - 400]
+  );
+
+  // 3. Счета и вклады (по ближайшей дате окончания)
+  drawSectionTitle(`3. Счета и вклады (${accounts.length}, активных: ${activeAccounts.length})`);
   const sortedAccounts = [...accounts].sort((a, b) => {
     if (a.status !== b.status) {
       const order = { active: 0, archived: 1, closed: 2 };
@@ -176,133 +354,85 @@ export function buildReportData(data, generatedAt = new Date().toISOString()) {
     }
     const byEnd = endDateSortValue(a).localeCompare(endDateSortValue(b));
     if (byEnd !== 0) return byEnd;
-    return (
-      calculateAccount(b, transactions).principalBalance -
-      calculateAccount(a, transactions).principalBalance
-    );
+    return calculateAccount(b, transactions).principalBalance - calculateAccount(a, transactions).principalBalance;
   });
 
-  const accountsRows = sortedAccounts.map(a => {
-    const c = calculateAccount(a, transactions);
-    const curr = a.currency || 'RUB';
-    return {
-      name: a.name,
-      comment: a.comment || '',
-      owner: ownerName(a.ownerId),
-      bank: bankName(a.bankId),
-      type: TYPE_NAMES[a.type] || a.type || '—',
-      payment: `${INTEREST_PAYMENT_LABELS[a.interestPayment] || a.interestPayment || '—'}${a.capitalization ? ', капит.' : ''}`,
-      principalText: formatMoney(c.principalBalance, curr),
-      rateText: `${Number(a.rate || 0).toFixed(2)}%`,
-      accruedText: `+${formatMoney(c.interestAccrued, curr)}`,
-      profitText: `+${formatMoney(c.netProfit, curr)}`,
-      startDateText: a.startDate ? formatDate(a.startDate) : '—',
-      endDateText: a.endDate ? formatDate(a.endDate) : 'Бессрочно',
-      durationText: calcDurationDays(a.startDate, a.endDate),
-      statusText: STATUS_LABELS[a.status] || a.status
-    };
-  });
+  drawTable(
+    ['Название', 'Владелец', 'Банк', 'Тело', 'Ставка', 'Начало', 'Окончание', 'Длит.', 'Статус'],
+    sortedAccounts.map(a => {
+      const c = calculateAccount(a, transactions);
+      const curr = a.currency || 'RUB';
+      return [
+        a.name,
+        ownerName(a.ownerId),
+        bankName(a.bankId),
+        formatMoney(c.principalBalance, curr),
+        `${Number(a.rate || 0).toFixed(2)}%`,
+        a.startDate ? formatDate(a.startDate) : '—',
+        a.endDate ? formatDate(a.endDate) : 'Бессрочно',
+        calcDurationDays(a.startDate, a.endDate),
+        STATUS_LABELS[a.status] || a.status
+      ];
+    }),
+    [105, 62, 68, 76, 42, 56, 58, 42, contentWidth - 516]
+  );
 
-  const operationsRows = [...transactions]
-    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
-    .map(t => {
+  // 4. Операции
+  drawSectionTitle(`4. Операции (${transactions.length})`);
+  const sortedTx = [...transactions].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  drawTable(
+    ['Дата', 'Счёт', 'Тип', 'Сумма', 'Комментарий'],
+    sortedTx.map(t => {
       const acc = accounts.find(a => a.id === t.accountId);
       const curr = acc?.currency || 'RUB';
       const amountText =
         t.type === 'adjustment' && t.amountAfter !== undefined
           ? `${formatMoney(t.amountBefore || 0, curr)} → ${formatMoney(t.amountAfter, curr)}`
           : formatMoney(t.amount || 0, curr);
-      return {
-        dateText: formatDate(t.date),
-        account: accountName(t.accountId),
-        typeText: TX_TYPE_LABELS[t.type] || t.type,
+      return [
+        formatDate(t.date),
+        accountName(t.accountId),
+        TX_TYPE_LABELS[t.type] || t.type,
         amountText,
-        comment: t.comment || '—'
-      };
-    });
-
-  return {
-    generatedAt,
-    generatedAtText: formatDateTimeRu(generatedAt),
-    updatedAtText: formatDateTimeRu(settings?.updatedAt),
-    profileName: String(settings?.profile?.name || '').trim() || 'Не указано',
-    currency: settings?.currency || 'RUB',
-    counts: {
-      owners: owners.length,
-      banks: banks.length,
-      accounts: accounts.length,
-      activeAccounts: activeAccounts.length,
-      transactions: transactions.length
-    },
-    totalsText: formatTotalsMap(totalsByCurrency),
-    accruedText: `+${formatTotalsMap(accruedByCurrency)}`,
-    profitText: `+${formatTotalsMap(profitByCurrency)}`,
-    ownersSummary,
-    banksSummary,
-    accountsRows,
-    operationsRows
-  };
-}
-
-/**
- * Генерирует PDF Blob.
- * Подключите сюда ваш сборщик PDF с кириллическим TTF-шрифтом (например, через pdf-lib + fontkit).
- */
-export async function generatePDFBlob(data, generatedAt = new Date().toISOString()) {
-  const report = buildReportData(data, generatedAt);
-  throw new Error(
-    `Подключите генератор PDF (например, pdf-lib с кириллическим TTF-шрифтом) для отчёта "${report.profileName}"`
+        t.comment || '—'
+      ];
+    }),
+    [62, 125, 78, 95, contentWidth - 360]
   );
-}
 
-function buildShareSummaryText(data, generatedAt) {
-  const report = buildReportData(data, generatedAt);
-  return [
-    `Отчёт «Капитал» (${report.generatedAtText})`,
-    `Профиль: ${report.profileName}`,
-    `Активное тело: ${report.totalsText}`,
-    `Прибыль к сроку: ${report.profitText}`,
-    `Счетов: ${report.counts.activeAccounts} из ${report.counts.accounts} · Банков: ${report.counts.banks} · Владельцев: ${report.counts.owners}`
-  ].join('\n');
+  const bytes = await pdfDoc.save();
+  return new Blob([bytes], { type: 'application/pdf' });
 }
 
 /**
- * На телефоне: сразу создаёт PDF и открывает системное меню «Поделиться» с PDF-файлом.
- * На ПК: сразу скачивает готовый PDF-файл.
+ * На телефоне: моментально собирает PDF и открывает системное меню «Поделиться» с PDF-файлом.
+ * На ПК: моментально скачивает готовый PDF-файл.
  */
 export async function exportPDFReport(data) {
   const generatedAt = new Date().toISOString();
   const fileName = `capital-report-${today()}.pdf`;
-  const pdfBlob = await generatePDFBlob(data, generatedAt);
-  const pdfFile = new File([pdfBlob], fileName, { type: 'application/pdf' });
 
-  if (isMobileDevice() && typeof navigator.share === 'function') {
-    const shareText = buildShareSummaryText(data, generatedAt);
-    const title = `Отчёт Капитал — ${today()}`;
+  try {
+    const pdfBlob = await generatePDFBlob(data, generatedAt);
+    const pdfFile = new File([pdfBlob], fileName, { type: 'application/pdf' });
 
-    try {
-      if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [pdfFile] })) {
-        await navigator.share({
-          title,
-          text: shareText,
-          files: [pdfFile]
-        });
-        return;
+    if (isMobileDevice() && typeof navigator.share === 'function') {
+      try {
+        if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [pdfFile] })) {
+          await navigator.share({
+            title: `Отчёт Капитал — ${today()}`,
+            files: [pdfFile]
+          });
+          return;
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
       }
-    } catch (err) {
-      if (err?.name === 'AbortError') return;
     }
 
-    try {
-      await navigator.share({
-        title,
-        text: shareText
-      });
-      return;
-    } catch (err) {
-      if (err?.name === 'AbortError') return;
-    }
+    downloadBlob(pdfBlob, fileName);
+  } catch (err) {
+    console.error('PDF export error:', err);
+    toast(err?.message || 'Не удалось сформировать PDF-отчёт');
   }
-
-  downloadBlob(pdfBlob, fileName);
 }
