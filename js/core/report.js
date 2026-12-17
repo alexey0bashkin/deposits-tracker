@@ -75,6 +75,17 @@ function endDateSortValue(acc) {
   return acc?.endDate ? String(acc.endDate) : '9999-12-31';
 }
 
+function isMobileDevice() {
+  const ua = navigator.userAgent || '';
+  if (/Android|iPhone|iPad|iPod|Mobile|webOS|BlackBerry|IEMobile|Opera Mini/i.test(ua)) {
+    return true;
+  }
+  if (navigator.maxTouchPoints > 1 && window.innerWidth <= 900) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Генерирует компактный HTML-документ отчёта со всеми данными из JSON-состояния приложения.
  */
@@ -471,12 +482,84 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
 </html>`;
 }
 
+function buildShareSummaryText(data, generatedAt) {
+  const owners = Array.isArray(data?.owners) ? data.owners : [];
+  const banks = Array.isArray(data?.banks) ? data.banks : [];
+  const accounts = Array.isArray(data?.accounts) ? data.accounts : [];
+  const transactions = Array.isArray(data?.transactions) ? data.transactions : [];
+  const activeAccounts = accounts.filter(a => a.status === 'active');
+
+  const totalsByCurrency = {};
+  const profitByCurrency = {};
+  for (const a of activeAccounts) {
+    const c = calculateAccount(a, transactions);
+    const curr = a.currency || 'RUB';
+    totalsByCurrency[curr] = (totalsByCurrency[curr] || 0) + c.principalBalance;
+    profitByCurrency[curr] = (profitByCurrency[curr] || 0) + c.netProfit;
+  }
+
+  const profileName = String(data?.settings?.profile?.name || '').trim();
+  const lines = [
+    `Отчёт «Капитал» (${formatDateTimeRu(generatedAt)})`,
+    profileName ? `Профиль: ${profileName}` : null,
+    `Активное тело: ${formatTotalsMap(totalsByCurrency)}`,
+    `Прибыль к сроку: +${formatTotalsMap(profitByCurrency)}`,
+    `Счетов: ${activeAccounts.length} из ${accounts.length} · Банков: ${banks.length} · Владельцев: ${owners.length}`
+  ].filter(Boolean);
+
+  return lines.join('\n');
+}
+
+async function tryShareReportOnMobile(data, html, generatedAt) {
+  if (!isMobileDevice() || typeof navigator.share !== 'function') {
+    return false;
+  }
+
+  const fileName = `capital-report-${today()}.html`;
+  const shareText = buildShareSummaryText(data, generatedAt);
+  const title = `Отчёт Капитал — ${today()}`;
+
+  try {
+    if (typeof File === 'function' && typeof navigator.canShare === 'function') {
+      const htmlFile = new File([html], fileName, { type: 'text/html;charset=utf-8' });
+      if (navigator.canShare({ files: [htmlFile] })) {
+        await navigator.share({
+          title,
+          text: shareText,
+          files: [htmlFile]
+        });
+        return true;
+      }
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError') return true;
+  }
+
+  try {
+    await navigator.share({
+      title,
+      text: shareText
+    });
+    return true;
+  } catch (err) {
+    if (err?.name === 'AbortError') return true;
+    return false;
+  }
+}
+
 /**
- * Открывает компактный отчёт в новом окне/вкладке и запускает диалог печати / сохранения в PDF.
+ * На мобильных устройствах автоматически вызывает системное меню «Поделиться» (Web Share API)
+ * без открытия отдельного окна/вкладки (чтобы не оставалось пустого экрана без возврата назад).
+ * На десктопе открывает отчёт и запускает печать / сохранение в PDF.
  */
-export function exportPDFReport(data) {
+export async function exportPDFReport(data) {
   const generatedAt = new Date().toISOString();
   const html = buildReportHTML(data, { generatedAt });
+
+  if (isMobileDevice()) {
+    const shared = await tryShareReportOnMobile(data, html, generatedAt);
+    if (shared) return;
+  }
 
   const win = window.open('', '_blank');
   if (!win) {
