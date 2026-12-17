@@ -534,13 +534,19 @@ function renderAuthScreen(initialMode = 'login') {
 async function afterAuthenticated(initialName = '') {
   if (!cloudUser) return;
   let localCandidate = null;
+  let unlockedBySessionPin = false;
+
   if (hasVault()) {
     const savedPin = getSessionPin() || password;
     if (savedPin) {
       try {
         localCandidate = await decryptData(readVault(), savedPin);
         password = savedPin;
-      } catch {}
+        setSessionPin(savedPin);
+        unlockedBySessionPin = true;
+      } catch {
+        setSessionPin('');
+      }
     }
   }
 
@@ -564,7 +570,7 @@ async function afterAuthenticated(initialName = '') {
 
   await pushCloudData(supabase, data);
 
-  if (hasVault() && !isSessionUnlocked) {
+  if (hasVault() && !unlockedBySessionPin && !isSessionUnlocked) {
     lockScreen(true);
     return;
   }
@@ -1714,6 +1720,7 @@ async function action(act, id, el = null) {
     }
     case 'lock':
       isSessionUnlocked = false;
+      setSessionPin('');
       await save();
       lockScreen(false);
       break;
@@ -1785,7 +1792,6 @@ function lockScreen(autoBio = false) {
   }
 
   isSessionUnlocked = false;
-  setSessionPin('');
   const savedData = data ? structuredClone(data) : null;
   password = '';
   data = null;
@@ -1868,6 +1874,7 @@ function lockScreen(autoBio = false) {
       if (!data.onboarded) onboarding();
     } catch {
       busy = false;
+      setSessionPin('');
       dotsEl.classList.add('error');
       toast('Неверный PIN-код');
       setTimeout(() => {
@@ -1958,6 +1965,7 @@ function scheduleLock() {
   lockTimer = setTimeout(() => {
     if (data && cloudUser) {
       isSessionUnlocked = false;
+      setSessionPin('');
       save();
       lockScreen(true);
     }
@@ -2248,6 +2256,7 @@ function installGlobal() {
       const mins = Number(data?.settings?.security?.autoLock ?? 5);
       if (mins > 0 && Date.now() - lastActivity >= mins * 60000) {
         isSessionUnlocked = false;
+        setSessionPin('');
         lockScreen(true);
       } else {
         scheduleLock();
@@ -2281,6 +2290,7 @@ supabase.auth.onAuthStateChange((event, session) => {
     cloudUser = null;
     data = null;
     isSessionUnlocked = false;
+    setSessionPin('');
     renderAuthScreen('login');
   } else if (session?.user) {
     cloudUser = session.user;
