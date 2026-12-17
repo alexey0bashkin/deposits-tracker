@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { exportPDFReport } from './core/report.js';
 
 const supabase = createClient(
   'https://jkvxssfzntosafcrtbbm.supabase.co',
@@ -636,6 +637,10 @@ function openProfileModal() {
         <div class="wide" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border)">
           <label style="margin-bottom:8px;display:block">Резервная копия JSON</label>
           <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+            <button type="button" id="profile-pdf-btn" class="primary" style="grid-column:1 / -1;justify-content:center">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>
+              PDF-отчёт
+            </button>
             <button type="button" id="profile-export-btn" style="justify-content:center">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               Выгрузить JSON
@@ -668,6 +673,10 @@ function openProfileModal() {
   };
 
   nameInput.addEventListener('input', syncPreview);
+
+  $('#profile-pdf-btn').onclick = () => {
+  exportPDFReport(data);
+  };
 
   $$('[data-profile-color]').forEach(btn => {
     btn.onclick = () => {
