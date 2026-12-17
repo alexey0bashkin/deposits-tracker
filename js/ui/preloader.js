@@ -49,6 +49,7 @@ const styles = `
     height: 92px;
     display: grid;
     place-items: center;
+    flex: none;
   }
 
   .pl-glow {
@@ -186,6 +187,7 @@ function injectStyles() {
 }
 
 function buildMarkup(text) {
+  const cleanText = String(text ?? '').trim();
   return `
     <div class="pl-box" aria-hidden="true">
       <div class="pl-glow"></div>
@@ -195,11 +197,11 @@ function buildMarkup(text) {
       </svg>
       <div class="pl-logo">${appLogoSVG}</div>
     </div>
-    <div class="pl-text">${esc(String(text || 'Загрузка'))}</div>
+    ${cleanText ? `<div class="pl-text">${esc(cleanText)}</div>` : ''}
   `;
 }
 
-export function showPreloader(text = 'Загрузка') {
+export function showPreloader(text = '') {
   injectStyles();
 
   if (hideTimeoutId !== null) {
@@ -213,11 +215,12 @@ export function showPreloader(text = 'Загрузка') {
     el.id = PRELOADER_ID;
     el.setAttribute('role', 'status');
     el.setAttribute('aria-live', 'polite');
+    // Базовое центрирование сразу до применения правил из <style>
+    el.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;';
     el.innerHTML = buildMarkup(text);
     (document.body || document.documentElement).appendChild(el);
   } else {
-    const textEl = el.querySelector('.pl-text');
-    if (textEl) textEl.textContent = String(text || 'Загрузка');
+    el.innerHTML = buildMarkup(text);
     el.classList.remove('is-hidden');
   }
 }
