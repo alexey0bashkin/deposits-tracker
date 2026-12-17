@@ -16,7 +16,6 @@ let fontLoadingPromise = null;
 
 /**
  * Предзагружает кириллический TTF-шрифт в память, чтобы PDF собирался моментально.
- * Можно вызвать при старте приложения: prefetchReportFont().
  */
 export function prefetchReportFont() {
   if (cachedFontBytes) return Promise.resolve(cachedFontBytes);
@@ -50,6 +49,13 @@ const STATUS_LABELS = {
   active: 'Активен',
   archived: 'В архиве',
   closed: 'Закрыт'
+};
+
+const INTEREST_PAYMENT_LABELS = {
+  end: 'В конце срока',
+  monthly: 'Ежемесячно',
+  quarterly: 'Ежеквартально',
+  daily: 'Ежедневно'
 };
 
 function formatDateTimeRu(iso) {
@@ -113,7 +119,7 @@ function downloadBlob(blob, fileName) {
 }
 
 /**
- * Быстро собирает векторный PDF с кириллицей и возвращает Blob.
+ * Красиво собирает векторный PDF с автопереносом текста, выравниванием колонок и карточками KPI.
  */
 export async function generatePDFBlob(data, generatedAt = new Date().toISOString()) {
   const fontBytes = await prefetchReportFont();
@@ -147,27 +153,80 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
   const bankName = id => banks.find(b => b.id === id)?.name || 'Без банка';
   const accountName = id => accounts.find(a => a.id === id)?.name || 'Счёт удалён';
 
+  // Цветовая палитра
+  const C_TEXT = rgb(0.06, 0.09, 0.16);
+  const C_MUTED = rgb(0.39, 0.45, 0.55);
+  const C_HEADER_BG = rgb(0.12, 0.16, 0.24);
+  const C_ZEBRA = rgb(0.97, 0.98, 0.99);
+  const C_BORDER = rgb(0.81, 0.85, 0.89);
+  const C_ACCENT = rgb(0.11, 0.31, 0.85);
+  const C_CARD_BG = rgb(0.97, 0.98, 1);
+  const C_POSITIVE = rgb(0.08, 0.5, 0.24);
+  const C_NEGATIVE = rgb(0.73, 0.11, 0.11);
+  const C_WHITE = rgb(1, 1, 1);
+
   const pageWidth = 595.28;
   const pageHeight = 841.89;
-  const marginX = 28;
-  const marginTop = 32;
+  const marginX = 24;
+  const marginTop = 26;
   const marginBottom = 28;
   const contentWidth = pageWidth - marginX * 2;
 
   let page = pdfDoc.addPage([pageWidth, pageHeight]);
   let y = pageHeight - marginTop;
 
+  const drawFooter = targetPage => {
+    const footerY = 14;
+    targetPage.drawLine({
+      start: { x: marginX, y: footerY + 10 },
+      end: { x: pageWidth - marginX, y: footerY + 10 },
+      thickness: 0.6,
+      color: C_BORDER
+    });
+    targetPage.drawText('Сформировано в приложении «Капитал»', {
+      x: marginX,
+      y: footerY,
+      size: 7.5,
+      font,
+      color: C_MUTED
+    });
+    const rightText = `Сформировано: ${formatDateTimeRu(generatedAt)}`;
+    const rw = font.widthOfTextAtSize(rightText, 7.5);
+    targetPage.drawText(rightText, {
+      x: pageWidth - marginX - rw,
+      y: footerY,
+      size: 7.5,
+      font,
+      color: C_MUTED
+    });
+  };
+
+  const addPage = () => {
+    drawFooter(page);
+    page = pdfDoc.addPage([pageWidth, pageHeight]);
+    y = pageHeight - marginTop;
+  };
+
   const ensureSpace = needed => {
     if (y - needed < marginBottom) {
-      page = pdfDoc.addPage([pageWidth, pageHeight]);
-      y = pageHeight - marginTop;
+      addPage();
     }
   };
 
-  const drawText = (text, x, topY, size = 9, color = rgb(0.06, 0.09, 0.16)) => {
-    const clean = String(text ?? '');
-    page.drawText(clean, {
-      x,
+  const drawText = (text, x, topY, { size = 8.5, color = C_TEXT, align = 'left', maxWidth = null } = {}) => {
+    let str = String(text ?? '');
+    if (maxWidth && maxWidth > 0) {
+      while (str.length > 1 && font.widthOfTextAtSize(str, size) > maxWidth) {
+        str = str.slice(0, -2) + '…';
+      }
+    }
+    const w = font.widthOfTextAtSize(str, size);
+    let drawX = x;
+    if (align === 'right') drawX = x - w;
+    else if (align === 'center') drawX = x - w / 2;
+
+    page.drawText(str, {
+      x: drawX,
       y: topY - size,
       size,
       font,
@@ -175,120 +234,289 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
     });
   };
 
+  /**
+   * Разбивает текст на строки с учётом ширины колонки и явных переносов '\n'.
+   */
+  const wrapText = (text, maxWidth, fontSize) => {
+    const raw = String(text ?? '—');
+    const paragraphs = raw.split('\n');
+    const lines = [];
+
+    for (const para of paragraphs) {
+      const words = para.split(/\s+/).filter(Boolean);
+      if (!words.length) {
+        lines.push('');
+        continue;
+      }
+      let current = words[0];
+      for (let i = 1; i < words.length; i++) {
+        const candidate = `${current} ${words[i]}`;
+        if (font.widthOfTextAtSize(candidate, fontSize) <= maxWidth) {
+          current = candidate;
+        } else {
+          lines.push(current);
+          // Если одно слово длиннее колонки — режем по символам
+          if (font.widthOfTextAtSize(words[i], fontSize) > maxWidth) {
+            let chunk = '';
+            for (const ch of words[i]) {
+              if (font.widthOfTextAtSize(chunk + ch, fontSize) <= maxWidth) {
+                chunk += ch;
+              } else {
+                if (chunk) lines.push(chunk);
+                chunk = ch;
+              }
+            }
+            current = chunk || '—';
+          } else {
+            current = words[i];
+          }
+        }
+      }
+      lines.push(current);
+    }
+
+    return lines.length ? lines : ['—'];
+  };
+
   const drawSectionTitle = title => {
-    ensureSpace(24);
-    y -= 10;
-    drawText(title, marginX, y, 11, rgb(0.12, 0.16, 0.23));
+    ensureSpace(34);
+    y -= 8;
+    drawText(title, marginX, y, { size: 10.5, color: C_TEXT });
     y -= 14;
     page.drawLine({
       start: { x: marginX, y: y + 2 },
       end: { x: pageWidth - marginX, y: y + 2 },
-      thickness: 0.7,
-      color: rgb(0.88, 0.91, 0.94)
+      thickness: 0.8,
+      color: C_BORDER
     });
     y -= 6;
   };
 
-  const drawTable = (headers, rows, colWidths) => {
-    const rowHeight = 15;
-    const headerHeight = 17;
+  /**
+   * Рисует аккуратную таблицу с автовысотой строк, выравниванием и переносом текста.
+   * columnConfig: { title, width, align?: 'left'|'right'|'center', size?: number, color?: Color, subField?: number }
+   */
+  const drawTable = (columnConfig, rows) => {
+    if (!rows.length) {
+      ensureSpace(20);
+      drawText('Нет данных для отображения.', marginX, y, { size: 8.2, color: C_MUTED });
+      y -= 16;
+      return;
+    }
+
+    const headerHeight = 20;
+    const padX = 4.5;
+    const padY = 4;
+    const lineGap = 1.6;
 
     const drawHeader = () => {
-      ensureSpace(headerHeight + rowHeight);
+      ensureSpace(headerHeight + 22);
       page.drawRectangle({
         x: marginX,
-        y: y - headerHeight + 2,
+        y: y - headerHeight,
         width: contentWidth,
         height: headerHeight,
-        color: rgb(0.12, 0.16, 0.23)
+        color: C_HEADER_BG
       });
-      let cx = marginX + 4;
-      headers.forEach((h, idx) => {
-        drawText(h, cx, y - 3, 8, rgb(1, 1, 1));
-        cx += colWidths[idx];
+
+      let cx = marginX;
+      columnConfig.forEach(col => {
+        const align = col.align || 'left';
+        const textX =
+          align === 'right'
+            ? cx + col.width - padX
+            : align === 'center'
+              ? cx + col.width / 2
+              : cx + padX;
+        drawText(col.title, textX, y - 5.5, {
+          size: 7.5,
+          color: C_WHITE,
+          align,
+          maxWidth: col.width - padX * 2
+        });
+        cx += col.width;
       });
       y -= headerHeight;
     };
 
     drawHeader();
 
-    rows.forEach((cells, rIdx) => {
+    rows.forEach((rawRow, rIdx) => {
+      // Поддержка как простого массива ячеек, так и объекта { cells, subLines, rowColor }
+      const cells = Array.isArray(rawRow) ? rawRow : rawRow.cells;
+      const subLines = Array.isArray(rawRow?.subLines) ? rawRow.subLines : [];
+      const rowColorOverride = rawRow?.rowColor || null;
+
+      const preparedCols = columnConfig.map((col, cIdx) => {
+        const fontSize = col.size || 7.6;
+        const innerWidth = Math.max(12, col.width - padX * 2);
+        const mainLines = wrapText(cells[cIdx], innerWidth, fontSize);
+        const subText = subLines[cIdx] ? String(subLines[cIdx]) : '';
+        const subFontSize = 6.6;
+        const extraLines = subText ? wrapText(subText, innerWidth, subFontSize) : [];
+        return {
+          col,
+          fontSize,
+          subFontSize,
+          mainLines,
+          extraLines
+        };
+      });
+
+      let maxLinesHeight = 0;
+      for (const item of preparedCols) {
+        const hMain = item.mainLines.length * (item.fontSize + lineGap);
+        const hSub = item.extraLines.length ? item.extraLines.length * (item.subFontSize + 1.2) + 1.5 : 0;
+        if (hMain + hSub > maxLinesHeight) {
+          maxLinesHeight = hMain + hSub;
+        }
+      }
+
+      const rowHeight = Math.max(17, maxLinesHeight + padY * 2);
+
       if (y - rowHeight < marginBottom) {
-        page = pdfDoc.addPage([pageWidth, pageHeight]);
-        y = pageHeight - marginTop;
+        addPage();
         drawHeader();
       }
 
       if (rIdx % 2 === 1) {
         page.drawRectangle({
           x: marginX,
-          y: y - rowHeight + 2,
+          y: y - rowHeight,
           width: contentWidth,
           height: rowHeight,
-          color: rgb(0.97, 0.98, 0.99)
+          color: C_ZEBRA
         });
       }
 
+      // Границы строки и вертикальные разделители колонок
       page.drawRectangle({
         x: marginX,
-        y: y - rowHeight + 2,
+        y: y - rowHeight,
         width: contentWidth,
         height: rowHeight,
-        borderColor: rgb(0.8, 0.84, 0.88),
+        borderColor: C_BORDER,
         borderWidth: 0.5
       });
 
-      let cx = marginX + 4;
-      cells.forEach((val, idx) => {
-        const maxWidth = colWidths[idx] - 8;
-        let str = String(val ?? '—');
-        while (str.length > 1 && font.widthOfTextAtSize(str, 7.8) > maxWidth) {
-          str = str.slice(0, -2) + '…';
+      let cx = marginX;
+      preparedCols.forEach((item, cIdx) => {
+        if (cIdx > 0) {
+          page.drawLine({
+            start: { x: cx, y },
+            end: { x: cx, y: y - rowHeight },
+            thickness: 0.4,
+            color: C_BORDER
+          });
         }
-        drawText(str, cx, y - 3, 7.8);
-        cx += colWidths[idx];
+
+        const align = item.col.align || 'left';
+        const textX =
+          align === 'right'
+            ? cx + item.col.width - padX
+            : align === 'center'
+              ? cx + item.col.width / 2
+              : cx + padX;
+
+        const cellColor =
+          typeof item.col.color === 'function'
+            ? item.col.color(cells[cIdx], rawRow)
+            : item.col.color || rowColorOverride || C_TEXT;
+
+        let curY = y - padY;
+        for (const line of item.mainLines) {
+          drawText(line, textX, curY, {
+            size: item.fontSize,
+            color: cellColor,
+            align
+          });
+          curY -= item.fontSize + lineGap;
+        }
+
+        if (item.extraLines.length) {
+          curY -= 1;
+          for (const sLine of item.extraLines) {
+            drawText(sLine, textX, curY, {
+              size: item.subFontSize,
+              color: C_MUTED,
+              align
+            });
+            curY -= item.subFontSize + 1.2;
+          }
+        }
+
+        cx += item.col.width;
       });
 
       y -= rowHeight;
     });
 
-    y -= 6;
+    y -= 8;
   };
 
-  // Шапка отчёта
-  drawText('Капитал — отчёт по вкладам и счетам', marginX, y, 15, rgb(0.06, 0.09, 0.16));
-  drawText(`Дата: ${formatDateTimeRu(generatedAt)}`, pageWidth - marginX - 135, y, 8.5, rgb(0.3, 0.36, 0.45));
-  y -= 17;
+  // --- ШАПКА ОТЧЁТА ---
+  drawText('Капитал — отчёт по вкладам и счетам', marginX, y, { size: 14.5, color: C_TEXT });
+  drawText(`Составлен: ${formatDateTimeRu(generatedAt)}`, pageWidth - marginX, y, {
+    size: 8,
+    color: C_MUTED,
+    align: 'right'
+  });
+  y -= 15;
+
   drawText(
-    `Профиль: ${profileName} · Валюта: ${currency} · Владельцев: ${owners.length} · Банков: ${banks.length} · Счетов: ${accounts.length} · Операций: ${transactions.length}`,
+    `Профиль: ${profileName}  ·  Валюта: ${currency}  ·  Владельцев: ${owners.length}  ·  Банков: ${banks.length}  ·  Счетов: ${accounts.length}  ·  Операций: ${transactions.length}`,
     marginX,
     y,
-    8.5,
-    rgb(0.3, 0.36, 0.45)
+    { size: 8, color: C_MUTED, maxWidth: contentWidth }
   );
-  y -= 10;
+  y -= 11;
+
   page.drawLine({
     start: { x: marginX, y },
     end: { x: pageWidth - marginX, y },
-    thickness: 1.5,
-    color: rgb(0.11, 0.31, 0.85)
+    thickness: 1.6,
+    color: C_ACCENT
   });
-  y -= 14;
+  y -= 10;
 
-  // Итоги
-  drawText(
-    `Активное тело: ${formatTotalsMap(totalsByCurrency)}   |   Начислено сегодня: +${formatTotalsMap(accruedByCurrency)}   |   Прибыль к сроку: +${formatTotalsMap(profitByCurrency)}`,
-    marginX,
-    y,
-    9,
-    rgb(0.08, 0.5, 0.24)
-  );
-  y -= 14;
+  // --- КАРТОЧКИ KPI ---
+  const cardGap = 8;
+  const cardWidth = (contentWidth - cardGap * 2) / 3;
+  const cardHeight = 36;
+  ensureSpace(cardHeight + 10);
 
-  // 1. Владельцы
+  const kpis = [
+    { label: 'АКТИВНОЕ ТЕЛО (ИТОГО)', value: formatTotalsMap(totalsByCurrency), color: C_TEXT },
+    { label: 'НАЧИСЛЕНО НА СЕГОДНЯ', value: `+${formatTotalsMap(accruedByCurrency)}`, color: C_POSITIVE },
+    { label: 'ПРИБЫЛЬ К СРОКУ', value: `+${formatTotalsMap(profitByCurrency)}`, color: C_POSITIVE }
+  ];
+
+  kpis.forEach((kpi, idx) => {
+    const kx = marginX + idx * (cardWidth + cardGap);
+    page.drawRectangle({
+      x: kx,
+      y: y - cardHeight,
+      width: cardWidth,
+      height: cardHeight,
+      color: C_CARD_BG,
+      borderColor: C_BORDER,
+      borderWidth: 0.7
+    });
+    drawText(kpi.label, kx + 8, y - 6, { size: 6.8, color: C_MUTED, maxWidth: cardWidth - 16 });
+    drawText(kpi.value, kx + 8, y - 18, { size: 9.6, color: kpi.color, maxWidth: cardWidth - 16 });
+  });
+  y -= cardHeight + 10;
+
+  // --- 1. ВЛАДЕЛЬЦЫ ---
   drawSectionTitle(`1. Сводка по владельцам (${owners.length})`);
   drawTable(
-    ['Владелец', 'Счетов', 'Тело вкладов', 'Прибыль к сроку', 'Комментарий'],
+    [
+      { title: 'Владелец', width: 120 },
+      { title: 'Актив. счетов', width: 62, align: 'right' },
+      { title: 'Тело вкладов', width: 118, align: 'right' },
+      { title: 'Прибыль к сроку', width: 118, align: 'right', color: C_POSITIVE },
+      { title: 'Комментарий', width: contentWidth - 418 }
+    ],
     owners.map(o => {
       const oAccs = activeAccounts.filter(a => (a.ownerId || owners[0]?.id) === o.id);
       const sumMap = {};
@@ -306,11 +534,10 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
         formatTotalsMap(profMap),
         o.comment || '—'
       ];
-    }),
-    [115, 50, 125, 125, contentWidth - 415]
+    })
   );
 
-  // 2. Банки (от больших сумм к меньшим)
+  // --- 2. БАНКИ И АСВ ---
   drawSectionTitle(`2. Банки и лимит АСВ (${banks.length})`);
   const sortedBanks = banks
     .map(b => {
@@ -329,23 +556,32 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
           : exceededOwners > 0
             ? `Превышен у ${exceededOwners} чел.`
             : `В лимите (свободно ${formatMoney(free, 'RUB')})`;
-      return { b, count: bAccs.length, rubTotal, statusText };
+      return { b, count: bAccs.length, rubTotal, exceededOwners, statusText };
     })
     .sort((a, b) => b.rubTotal - a.rubTotal || a.b.name.localeCompare(b.b.name, 'ru'));
 
   drawTable(
-    ['Банк', 'Счетов', 'Сумма в ₽', 'Статус АСВ', 'Комментарий / ссылка'],
+    [
+      { title: 'Банк', width: 112 },
+      { title: 'Счетов', width: 46, align: 'right' },
+      { title: 'Сумма в ₽', width: 92, align: 'right' },
+      {
+        title: 'Статус АСВ (1,4 млн ₽ / чел.)',
+        width: 156,
+        color: val => (String(val).startsWith('Превышен') ? C_NEGATIVE : C_MUTED)
+      },
+      { title: 'Комментарий / ссылка', width: contentWidth - 406 }
+    ],
     sortedBanks.map(({ b, count, rubTotal, statusText }) => [
       b.name,
       String(count),
       formatMoney(rubTotal, 'RUB'),
       statusText,
       b.comment || b.url || '—'
-    ]),
-    [105, 45, 95, 155, contentWidth - 400]
+    ])
   );
 
-  // 3. Счета и вклады (по ближайшей дате окончания)
+  // --- 3. СЧЕТА И ВКЛАДЫ ---
   drawSectionTitle(`3. Счета и вклады (${accounts.length}, активных: ${activeAccounts.length})`);
   const sortedAccounts = [...accounts].sort((a, b) => {
     if (a.status !== b.status) {
@@ -358,30 +594,67 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
   });
 
   drawTable(
-    ['Название', 'Владелец', 'Банк', 'Тело', 'Ставка', 'Начало', 'Окончание', 'Длит.', 'Статус'],
+    [
+      { title: 'Название / детали', width: 114 },
+      { title: 'Владелец', width: 58 },
+      { title: 'Банк', width: 64 },
+      { title: 'Тело', width: 72, align: 'right' },
+      { title: 'Ставка', width: 40, align: 'right' },
+      { title: 'Начислено / к сроку', width: 78, align: 'right', color: C_POSITIVE },
+      { title: 'Начало', width: 50 },
+      { title: 'Окончание', width: 52 },
+      { title: 'Длит.', width: 37, align: 'right' },
+      { title: 'Статус', width: contentWidth - 575 }
+    ],
     sortedAccounts.map(a => {
       const c = calculateAccount(a, transactions);
       const curr = a.currency || 'RUB';
-      return [
-        a.name,
-        ownerName(a.ownerId),
-        bankName(a.bankId),
-        formatMoney(c.principalBalance, curr),
-        `${Number(a.rate || 0).toFixed(2)}%`,
-        a.startDate ? formatDate(a.startDate) : '—',
-        a.endDate ? formatDate(a.endDate) : 'Бессрочно',
-        calcDurationDays(a.startDate, a.endDate),
-        STATUS_LABELS[a.status] || a.status
-      ];
-    }),
-    [105, 62, 68, 76, 42, 56, 58, 42, contentWidth - 516]
+      const typeLabel = TYPE_NAMES[a.type] || a.type || '';
+      const payLabel = INTEREST_PAYMENT_LABELS[a.interestPayment] || a.interestPayment || '';
+      const detailsSub = [typeLabel, payLabel, a.capitalization ? 'капит.' : '', a.comment]
+        .filter(Boolean)
+        .join(' · ');
+
+      return {
+        cells: [
+          a.name,
+          ownerName(a.ownerId),
+          bankName(a.bankId),
+          formatMoney(c.principalBalance, curr),
+          `${Number(a.rate || 0).toFixed(2)}%`,
+          `+${formatMoney(c.interestAccrued, curr)}`,
+          a.startDate ? formatDate(a.startDate) : '—',
+          a.endDate ? formatDate(a.endDate) : 'Бессрочно',
+          calcDurationDays(a.startDate, a.endDate),
+          STATUS_LABELS[a.status] || a.status
+        ],
+        subLines: [
+          detailsSub,
+          '',
+          '',
+          '',
+          '',
+          `к сроку: +${formatMoney(c.netProfit, curr)}`,
+          '',
+          '',
+          '',
+          ''
+        ]
+      };
+    })
   );
 
-  // 4. Операции
+  // --- 4. ОПЕРАЦИИ ---
   drawSectionTitle(`4. Операции (${transactions.length})`);
   const sortedTx = [...transactions].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
   drawTable(
-    ['Дата', 'Счёт', 'Тип', 'Сумма', 'Комментарий'],
+    [
+      { title: 'Дата', width: 62 },
+      { title: 'Счёт', width: 126 },
+      { title: 'Тип', width: 82 },
+      { title: 'Сумма', width: 96, align: 'right' },
+      { title: 'Комментарий', width: contentWidth - 366 }
+    ],
     sortedTx.map(t => {
       const acc = accounts.find(a => a.id === t.accountId);
       const curr = acc?.currency || 'RUB';
@@ -396,9 +669,10 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
         amountText,
         t.comment || '—'
       ];
-    }),
-    [62, 125, 78, 95, contentWidth - 360]
+    })
   );
+
+  drawFooter(page);
 
   const bytes = await pdfDoc.save();
   return new Blob([bytes], { type: 'application/pdf' });
