@@ -4,8 +4,7 @@ import {
   calculatePersonBankLimit,
   formatMoney,
   formatDate,
-  ASV_INSURANCE_LIMIT,
-  getAnnualTaxLimit
+  ASV_INSURANCE_LIMIT
 } from './calculations.js';
 import { esc, TYPE_NAMES, today } from './utils.js';
 
@@ -14,17 +13,6 @@ const TX_TYPE_LABELS = {
   withdraw: 'Снятие',
   adjustment: 'Корректировка',
   rate: 'Смена ставки'
-};
-
-const HISTORY_TYPE_LABELS = {
-  create: 'Создание',
-  deposit: 'Пополнение',
-  withdraw: 'Снятие',
-  rate: 'Ставка',
-  adjustment: 'Корректировка',
-  close: 'Закрытие',
-  interest: 'Проценты',
-  edit: 'Изменение'
 };
 
 const STATUS_LABELS = {
@@ -74,6 +62,19 @@ function getAccountName(accounts, id) {
   return (accounts || []).find(a => a.id === id)?.name || 'Счёт удалён';
 }
 
+function calcDurationDays(startDate, endDate) {
+  if (!startDate || !endDate) return '—';
+  const s = Date.parse(startDate);
+  const e = Date.parse(endDate);
+  if (Number.isNaN(s) || Number.isNaN(e)) return '—';
+  const days = Math.max(0, Math.round((e - s) / 86400000));
+  return `${days} дн.`;
+}
+
+function endDateSortValue(acc) {
+  return acc?.endDate ? String(acc.endDate) : '9999-12-31';
+}
+
 /**
  * Генерирует компактный HTML-документ отчёта со всеми данными из JSON-состояния приложения.
  */
@@ -82,14 +83,9 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
   const owners = Array.isArray(data?.owners) ? data.owners : [];
   const accounts = Array.isArray(data?.accounts) ? data.accounts : [];
   const transactions = Array.isArray(data?.transactions) ? data.transactions : [];
-  const history = Array.isArray(data?.history) ? data.history : [];
-  const calendarEvents = Array.isArray(data?.calendarEvents) ? data.calendarEvents : [];
   const settings = data?.settings || {};
   const profileName = String(settings?.profile?.name || '').trim() || 'Не указано';
   const currency = settings?.currency || 'RUB';
-  const taxYear = new Date().getFullYear();
-  const rawTax = Number(settings?.taxLimit || 0);
-  const taxLimit = getAnnualTaxLimit(taxYear, rawTax === 150000000 ? 0 : rawTax);
 
   const activeAccounts = accounts.filter(a => a.status === 'active');
 
@@ -127,8 +123,8 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
     `;
   }).join('');
 
-  // Сводка по банкам и АСВ
-  const banksRows = banks.map(b => {
+  // Сводка по банкам и АСВ (сортировка от самых больших сумм к меньшим)
+  const banksWithStats = banks.map(b => {
     const bAccs = activeAccounts.filter(a => a.bankId === b.id);
     const rubAccs = bAccs.filter(a => (a.currency || 'RUB') === 'RUB');
     const rubTotal = rubAccs.reduce((s, a) => s + calculateAccount(a, transactions).principalBalance, 0);
@@ -145,23 +141,27 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
         ? `Превышен у ${exceededOwners} чел.`
         : `В лимите (свободно ${formatMoney(free, 'RUB')})`;
 
-    return `
-      <tr>
-        <td><b>${esc(b.name)}</b></td>
-        <td class="num">${bAccs.length}</td>
-        <td class="num">${esc(formatMoney(rubTotal, 'RUB'))}</td>
-        <td class="${exceededOwners > 0 ? 'negative' : 'muted'}">${esc(statusText)}</td>
-        <td>${esc(b.comment || b.url || '—')}</td>
-      </tr>
-    `;
-  }).join('');
+    return { bank: b, bAccs, rubTotal, exceededOwners, statusText };
+  }).sort((a, b) => b.rubTotal - a.rubTotal || a.bank.name.localeCompare(b.bank.name, 'ru'));
 
-  // Все счета и вклады
+  const banksRows = banksWithStats.map(({ bank: b, bAccs, rubTotal, exceededOwners, statusText }) => `
+    <tr>
+      <td><b>${esc(b.name)}</b></td>
+      <td class="num">${bAccs.length}</td>
+      <td class="num">${esc(formatMoney(rubTotal, 'RUB'))}</td>
+      <td class="${exceededOwners > 0 ? 'negative' : 'muted'}">${esc(statusText)}</td>
+      <td>${esc(b.comment || b.url || '—')}</td>
+    </tr>
+  `).join('');
+
+  // Все счета и вклады (сортировка по самым ближайшим датам окончания)
   const sortedAccounts = [...accounts].sort((a, b) => {
     if (a.status !== b.status) {
       const order = { active: 0, archived: 1, closed: 2 };
       return (order[a.status] ?? 9) - (order[b.status] ?? 9);
     }
+    const byEnd = endDateSortValue(a).localeCompare(endDateSortValue(b));
+    if (byEnd !== 0) return byEnd;
     return calculateAccount(b, transactions).principalBalance - calculateAccount(a, transactions).principalBalance;
   });
 
@@ -170,9 +170,9 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
     const curr = a.currency || 'RUB';
     const typeLabel = TYPE_NAMES[a.type] || a.type || '—';
     const payLabel = INTEREST_PAYMENT_LABELS[a.interestPayment] || a.interestPayment || '—';
-    const term = a.endDate
-      ? `${formatDate(a.startDate)} — ${formatDate(a.endDate)}`
-      : `${formatDate(a.startDate)} (бессрочно)`;
+    const startText = a.startDate ? formatDate(a.startDate) : '—';
+    const endText = a.endDate ? formatDate(a.endDate) : 'Бессрочно';
+    const durationText = calcDurationDays(a.startDate, a.endDate);
 
     return `
       <tr>
@@ -185,9 +185,11 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
         <td>${esc(getBankName(banks, a.bankId))}</td>
         <td>${esc(typeLabel)}<div class="sub">${esc(payLabel)}${a.capitalization ? ', капит.' : ''}</div></td>
         <td class="num">${esc(formatMoney(c.principalBalance, curr))}</td>
-        <td class="num">${Number(a.rate || 0).toFixed(2)}%<div class="sub">эфф. ${c.effectiveRate.toFixed(2)}%</div></td>
+        <td class="num">${Number(a.rate || 0).toFixed(2)}%</td>
         <td class="num positive">+${esc(formatMoney(c.interestAccrued, curr))}<div class="sub">к сроку: +${esc(formatMoney(c.netProfit, curr))}</div></td>
-        <td>${esc(term)}</td>
+        <td>${esc(startText)}</td>
+        <td>${esc(endText)}</td>
+        <td class="num">${esc(durationText)}</td>
         <td><span class="badge ${a.status === 'active' ? 'active' : ''}">${esc(STATUS_LABELS[a.status] || a.status)}</span></td>
       </tr>
     `;
@@ -214,48 +216,6 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
     `;
   }).join('');
 
-  // История изменений
-  const sortedHistory = [...history].sort((a, b) =>
-    String(b.date || '').localeCompare(String(a.date || '')) ||
-    String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
-  );
-  const historyRows = sortedHistory.map(h => {
-    const acc = accounts.find(a => a.id === h.accountId);
-    const curr = acc?.currency || h.snapshot?.currency || 'RUB';
-    const isRate = h.type === 'rate';
-    const before = h.amountBefore !== undefined && h.amountBefore !== null
-      ? (isRate ? `${Number(h.amountBefore).toFixed(2)}%` : formatMoney(h.amountBefore, curr))
-      : '—';
-    const after = h.amountAfter !== undefined && h.amountAfter !== null
-      ? (isRate ? `${Number(h.amountAfter).toFixed(2)}%` : formatMoney(h.amountAfter, curr))
-      : '—';
-
-    return `
-      <tr>
-        <td>${esc(formatDate(h.date))}</td>
-        <td>${esc(HISTORY_TYPE_LABELS[h.type] || h.type)}</td>
-        <td>${esc(getAccountName(accounts, h.accountId))}</td>
-        <td class="num">${esc(before)} → ${esc(after)}</td>
-        <td>${esc(h.comment || '—')}</td>
-      </tr>
-    `;
-  }).join('');
-
-  // События календаря
-  const calendarRows = [...calendarEvents]
-    .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))
-    .map(ev => `
-      <tr>
-        <td>${esc(formatDate(ev.date))}</td>
-        <td>${esc(ev.title || ev.type)}</td>
-        <td>${esc(getAccountName(accounts, ev.accountId))}</td>
-        <td>${esc(ev.status || 'active')}</td>
-        <td>${esc(ev.alarmTime || settings?.calendar?.alarmTime || '09:00')}</td>
-      </tr>
-    `).join('');
-
-  const alarmDays = (settings?.calendar?.alarmDays || [14, 7, 1]).join(', ');
-
   return `<!doctype html>
 <html lang="ru">
 <head>
@@ -264,15 +224,15 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
   <style>
     @page {
       size: A4 portrait;
-      margin: 11mm 10mm 12mm 10mm;
+      margin: 10mm 9mm 11mm 9mm;
     }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
       padding: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-      font-size: 9px;
-      line-height: 1.32;
+      font-size: 8.8px;
+      line-height: 1.3;
       color: #0f172a;
       background: #ffffff;
     }
@@ -280,32 +240,32 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
       display: flex;
       justify-content: space-between;
       align-items: flex-end;
-      padding-bottom: 8px;
-      margin-bottom: 10px;
+      padding-bottom: 7px;
+      margin-bottom: 9px;
       border-bottom: 2px solid #1d4ed8;
     }
     .report-title h1 {
       margin: 0;
-      font-size: 16px;
+      font-size: 15px;
       letter-spacing: -0.02em;
       color: #0f172a;
     }
     .report-title p {
       margin: 2px 0 0;
-      font-size: 9px;
+      font-size: 8.8px;
       color: #475569;
     }
     .report-meta {
       text-align: right;
-      font-size: 8.5px;
+      font-size: 8.2px;
       color: #475569;
-      line-height: 1.4;
+      line-height: 1.38;
     }
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 6px;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
     .kpi-card {
       border: 1px solid #cbd5e1;
@@ -315,20 +275,20 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
     }
     .kpi-card small {
       display: block;
-      font-size: 7.5px;
+      font-size: 7.4px;
       color: #64748b;
       text-transform: uppercase;
       letter-spacing: 0.03em;
       margin-bottom: 2px;
     }
     .kpi-card strong {
-      font-size: 11px;
+      font-size: 10.8px;
       color: #0f172a;
     }
     .kpi-card strong.positive { color: #15803d; }
     h2 {
-      font-size: 10.5px;
-      margin: 11px 0 4px;
+      font-size: 10.2px;
+      margin: 10px 0 4px;
       padding-bottom: 2px;
       border-bottom: 1px solid #e2e8f0;
       color: #1e293b;
@@ -339,7 +299,7 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
       width: 100%;
       border-collapse: collapse;
       margin-bottom: 8px;
-      font-size: 8px;
+      font-size: 7.8px;
       table-layout: auto;
     }
     thead { display: table-header-group; }
@@ -349,7 +309,7 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
     }
     th, td {
       border: 1px solid #cbd5e1;
-      padding: 3.5px 5px;
+      padding: 3px 4.5px;
       text-align: left;
       vertical-align: top;
       word-break: break-word;
@@ -358,7 +318,7 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
       background: #1e293b;
       color: #ffffff;
       font-weight: 600;
-      font-size: 7.6px;
+      font-size: 7.4px;
       white-space: nowrap;
     }
     tbody tr:nth-child(even) td {
@@ -369,7 +329,7 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
       white-space: nowrap;
     }
     .sub {
-      font-size: 7.1px;
+      font-size: 7px;
       color: #64748b;
       margin-top: 1px;
     }
@@ -380,7 +340,7 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
       display: inline-block;
       padding: 1px 5px;
       border-radius: 999px;
-      font-size: 7px;
+      font-size: 6.9px;
       background: #e2e8f0;
       color: #334155;
       white-space: nowrap;
@@ -394,24 +354,11 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
       color: #64748b;
       margin: 2px 0 8px;
     }
-    .settings-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 6px;
-      margin-top: 4px;
-    }
-    .settings-box {
-      border: 1px solid #e2e8f0;
-      border-radius: 5px;
-      padding: 4px 6px;
-      font-size: 7.8px;
-      background: #f8fafc;
-    }
     .report-footer {
-      margin-top: 10px;
-      padding-top: 6px;
+      margin-top: 9px;
+      padding-top: 5px;
       border-top: 1px solid #cbd5e1;
-      font-size: 7.5px;
+      font-size: 7.4px;
       color: #64748b;
       display: flex;
       justify-content: space-between;
@@ -421,7 +368,7 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
 <body>
   <header class="report-header">
     <div class="report-title">
-      <h1>Капитал — полный отчёт по вкладам и счетам</h1>
+      <h1>Капитал — отчёт по вкладам и счетам</h1>
       <p>Профиль: <b>${esc(profileName)}</b> · Основная валюта: <b>${esc(currency)}</b></p>
     </div>
     <div class="report-meta">
@@ -443,10 +390,6 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
     <div class="kpi-card">
       <small>Прибыль к сроку</small>
       <strong class="positive">+${esc(formatTotalsMap(profitByCurrency))}</strong>
-    </div>
-    <div class="kpi-card">
-      <small>Налоговый порог (${taxYear})</small>
-      <strong>${esc(formatMoney(taxLimit, 'RUB'))}</strong>
     </div>
   </section>
 
@@ -494,7 +437,9 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
           <th class="num">Тело</th>
           <th class="num">Ставка</th>
           <th class="num">Начислено / прибыль</th>
-          <th>Срок</th>
+          <th>Дата начала</th>
+          <th>Дата окончания</th>
+          <th class="num">Длительность</th>
           <th>Статус</th>
         </tr>
       </thead>
@@ -518,45 +463,6 @@ export function buildReportHTML(data, { generatedAt = new Date().toISOString() }
     </table>
   ` : '<p class="empty-note">Операций нет.</p>'}
 
-  <h2>5. История изменений (${history.length})</h2>
-  ${history.length ? `
-    <table>
-      <thead>
-        <tr>
-          <th>Дата</th>
-          <th>Событие</th>
-          <th>Счёт</th>
-          <th class="num">Было → Стало</th>
-          <th>Комментарий</th>
-        </tr>
-      </thead>
-      <tbody>${historyRows}</tbody>
-    </table>
-  ` : '<p class="empty-note">История пуста.</p>'}
-
-  ${calendarEvents.length ? `
-    <h2>6. Экспортированные события календаря (${calendarEvents.length})</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Дата</th>
-          <th>Событие</th>
-          <th>Счёт</th>
-          <th>Статус</th>
-          <th>Время</th>
-        </tr>
-      </thead>
-      <tbody>${calendarRows}</tbody>
-    </table>
-  ` : ''}
-
-  <h2>Настройки приложения</h2>
-  <div class="settings-grid">
-    <div class="settings-box"><b>Тема:</b> ${esc(settings?.theme || 'auto')} · <b>Валюта:</b> ${esc(currency)}</div>
-    <div class="settings-box"><b>Автоблокировка:</b> ${Number(settings?.security?.autoLock ?? 5)} мин.</div>
-    <div class="settings-box"><b>Календарь:</b> за ${esc(alarmDays)} дн. в ${esc(settings?.calendar?.alarmTime || '09:00')}</div>
-  </div>
-
   <footer class="report-footer">
     <span>Сформировано в приложении «Капитал»</span>
     <span>Дата формирования: ${esc(formatDateTimeRu(generatedAt))}</span>
@@ -574,7 +480,6 @@ export function exportPDFReport(data) {
 
   const win = window.open('', '_blank');
   if (!win) {
-    // Запасной вариант через скрытый iframe (если браузер заблокировал popup)
     const iframe = document.createElement('iframe');
     iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
     document.body.appendChild(iframe);
