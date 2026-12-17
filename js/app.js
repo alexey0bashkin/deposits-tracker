@@ -1632,7 +1632,7 @@ async function action(act, id, el = null) {
     case 'add-account': modals.openAccountForm(null, '', el?.dataset?.presetOwner || ''); break;
     case 'add-bank': modals.openBankForm(); break;
     case 'close-modal': closeModal(); break;
-    case 'export': exportAll(); break;
+    case 'export': exportPDFReport(data); break;
     case 'import-replace': importFile('replace'); break;
     case 'import-merge': importFile('merge'); break;
     case 'export-csv': exportCSV(); break;
