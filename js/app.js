@@ -4,7 +4,7 @@ import {
   syncReminderQueue
 } from './core/push.js';
 
-const VAPID_PUBLIC_KEY = 'ВСТАВЬ_СЮДА_PUBLIC_KEY_ИЗ_WEB_PUSH';
+const VAPID_PUBLIC_KEY = 'BNJSmWeA-NCF3iTwL40b4ORQV5VHegIApqF5zY2PtuE_pehuyGbmw5hhjFGX8yBAYKfFvYB4cd2Oa8fFx7zaPAY';
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { exportPDFReport } from './core/report.js';
