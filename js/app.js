@@ -41,6 +41,8 @@ import { createModalController } from './ui/modals.js';
 import { showPreloader, hidePreloader } from './ui/preloader.js';
 
 const SESSION_PIN_KEY = 'dt_session_pin';
+const LAST_ACTIVITY_KEY = 'dt_last_activity_at';
+const IDLE_LOCK_MS = 15 * 60 * 1000;
 const PAGE_STORAGE_KEY = 'dt_active_page';
 const PERSON_STORAGE_KEY = 'dt_selected_person_id';
 const SCROLL_STORAGE_KEY = 'dt_scroll_by_route_v1';
@@ -61,6 +63,25 @@ const ROUTES = [
   { pattern: /^\/calendar\/?$/, page: 'calendar' },
   { pattern: /^\/settings\/?$/, page: 'settings' }
 ];
+
+function getLockTimeoutMs() {
+  const mins = Number(data?.settings?.security?.autoLock ?? 15);
+  return mins > 0 ? mins * 60000 : IDLE_LOCK_MS;
+}
+
+function touchActivity() {
+  const now = Date.now();
+  lastActivity = now;
+  try { localStorage.setItem(LAST_ACTIVITY_KEY, String(now)); } catch {}
+}
+
+function isIdleExpired() {
+  let saved = 0;
+  try { saved = Number(localStorage.getItem(LAST_ACTIVITY_KEY)) || 0; } catch {}
+  const last = Math.max(saved, lastActivity || 0);
+  if (!last) return false;
+  return Date.now() - last >= getLockTimeoutMs();
+}
 
 function isAuthHash(hash = location.hash) {
   const s = String(hash || '');
@@ -670,6 +691,9 @@ function renderAuthScreen(initialMode = 'login') {
           const pass = $('#auth-password')?.value || '';
           if (!email || pass.length < 6) return toast('Введите email и пароль (минимум 6 символов)');
           cloudUser = await signInEmail(supabase, email, pass);
+          setSessionPin('');
+          password = '';
+          isSessionUnlocked = false;
           await afterAuthenticated();
         } else if (mode === 'signup') {
           const email = ($('#auth-email')?.value || '').trim();
@@ -684,6 +708,9 @@ function renderAuthScreen(initialMode = 'login') {
             paint();
             return;
           }
+          setSessionPin('');
+          password = '';
+          isSessionUnlocked = false;
           await afterAuthenticated(fullName);
         } else if (mode === 'forgot') {
           const email = ($('#auth-email')?.value || '').trim();
@@ -700,6 +727,9 @@ function renderAuthScreen(initialMode = 'login') {
           cloudUser = await updateAccountPassword(supabase, p1);
           isRecoveryMode = false;
           toast('Пароль обновлён');
+          setSessionPin('');
+          password = '';
+          isSessionUnlocked = false;
           await afterAuthenticated();
         }
       } catch (err) {
@@ -717,9 +747,10 @@ async function afterAuthenticated(initialName = '') {
   if (!cloudUser) return;
   let localCandidate = null;
   let unlockedBySessionPin = false;
+  const expired = isIdleExpired();
 
   if (hasVault()) {
-    const savedPin = getSessionPin() || password;
+    const savedPin = !expired ? (getSessionPin() || password) : '';
     if (savedPin) {
       try {
         localCandidate = await decryptData(readVault(), savedPin);
@@ -729,6 +760,8 @@ async function afterAuthenticated(initialName = '') {
       } catch {
         setSessionPin('');
       }
+    } else if (expired) {
+      setSessionPin('');
     }
   }
 
@@ -750,12 +783,23 @@ async function afterAuthenticated(initialName = '') {
   if (password) await writeVaultQueued(structuredClone(data), password);
   await pushCloudData(supabase, data);
 
-  if (hasVault() && !unlockedBySessionPin && !isSessionUnlocked) {
-    lockScreen(true);
+  if (!unlockedBySessionPin && !isSessionUnlocked) {
+    if (hasVault()) {
+      lockScreen(true);
+    } else {
+      isSessionUnlocked = true;
+      touchActivity();
+      if (!isAuthHash() && !parseHashRoute()) {
+        syncHash(page, selectedPersonId, { replace: true });
+      }
+      render();
+      changePassword();
+    }
     return;
   }
 
   isSessionUnlocked = true;
+  touchActivity();
   if (!isAuthHash() && !parseHashRoute()) {
     syncHash(page, selectedPersonId, { replace: true });
   }
@@ -1868,6 +1912,7 @@ function lockScreen(autoBio = false) {
         }
       } catch {}
       isSessionUnlocked = true;
+      touchActivity();
       render();
       scheduleLock();
     };
@@ -1902,7 +1947,7 @@ function lockScreen(autoBio = false) {
       invalidateCalcCache();
       password = pinToTry;
       isSessionUnlocked = true;
-      lastActivity = Date.now();
+      touchActivity();
       setSessionPin(pinToTry);
       render();
       scheduleLock();
@@ -1931,7 +1976,7 @@ function lockScreen(autoBio = false) {
       invalidateCalcCache();
       password = res.password;
       isSessionUnlocked = true;
-      lastActivity = Date.now();
+      touchActivity();
       setSessionPin(res.password);
       render();
       scheduleLock();
@@ -1992,7 +2037,7 @@ function onboarding() {
 
 function scheduleLock() {
   clearTimeout(lockTimer);
-  const mins = Number(data?.settings?.security?.autoLock ?? 5);
+  const mins = Number(data?.settings?.security?.autoLock ?? 15);
   if (mins <= 0) return;
   lockTimer = setTimeout(() => {
     if (data && cloudUser) {
@@ -2012,13 +2057,18 @@ function applyTheme(theme) {
 }
 
 function changePassword() {
+  const hasCurrentPin = Boolean(password);
   openModal(
-    'Сменить PIN-код',
-    `<label>Текущий PIN-код<input id="old-pin" name="old" type="password" inputmode="numeric" class="pin-input" required></label><label>Новый PIN-код (минимум 4 цифры)<input id="new-pin" name="next" type="password" inputmode="numeric" minlength="4" maxlength="12" class="pin-input" required></label><label>Повторите новый PIN-код<input id="confirm-pin" name="confirm" type="password" inputmode="numeric" minlength="4" maxlength="12" class="pin-input" required></label>`
+    hasCurrentPin ? 'Сменить PIN-код' : 'Задайте PIN-код',
+    `
+      ${hasCurrentPin ? `<label>Текущий PIN-код<input id="old-pin" name="old" type="password" inputmode="numeric" class="pin-input" required></label>` : ''}
+      <label>Новый PIN-код (минимум 4 цифры)<input id="new-pin" name="next" type="password" inputmode="numeric" minlength="4" maxlength="12" class="pin-input" required></label>
+      <label>Повторите новый PIN-код<input id="confirm-pin" name="confirm" type="password" inputmode="numeric" minlength="4" maxlength="12" class="pin-input" required></label>
+    `
   );
   ['old-pin', 'new-pin', 'confirm-pin'].forEach(id => {
     const el = $('#' + id);
-    el.addEventListener('input', () => { el.value = normalizePin(el.value); });
+    if (el) el.addEventListener('input', () => { el.value = normalizePin(el.value); });
   });
   $('#modal-form').onsubmit = async e => {
     e.preventDefault();
@@ -2031,6 +2081,7 @@ function changePassword() {
     if (nextP !== confP) return toast('Новые PIN-коды не совпадают');
     password = nextP;
     isSessionUnlocked = true;
+    touchActivity();
     setSessionPin(nextP);
     localStorage.setItem('dt_pin_len', String(nextP.length));
     await writeVaultQueued(structuredClone(data), password);
@@ -2042,7 +2093,8 @@ function changePassword() {
       } finally { isAuthenticating = false; }
     }
     closeModal();
-    toast('PIN-код изменён');
+    scheduleLock();
+    toast(hasCurrentPin ? 'PIN-код изменён' : 'PIN-код установлен');
   };
 }
 
@@ -2202,10 +2254,15 @@ function installGlobal() {
     if (!e.target?.closest?.('.modal')) scheduleSaveCurrentScroll();
   }, true);
 
-  document.addEventListener('pointerdown', () => {
-    lastActivity = Date.now();
-    if (data && isSessionUnlocked) scheduleLock();
-  });
+  const onUserActivity = () => {
+    if (!data || !isSessionUnlocked) return;
+    touchActivity();
+    scheduleLock();
+  };
+
+  document.addEventListener('pointerdown', onUserActivity, { passive: true });
+  document.addEventListener('keydown', onUserActivity);
+
   document.addEventListener('click', e => {
     if (!e.target.closest('.tg-select')) closeAllDropdowns();
   });
@@ -2239,20 +2296,24 @@ function installGlobal() {
     if (document.hidden) {
       saveCurrentScroll(true);
       save();
+      touchActivity();
     } else if (isSessionUnlocked) {
-      const mins = Number(data?.settings?.security?.autoLock ?? 5);
-      if (mins > 0 && Date.now() - lastActivity >= mins * 60000) {
+      if (isIdleExpired()) {
         isSessionUnlocked = false;
         setSessionPin('');
         lockScreen(true);
       } else {
+        touchActivity();
         scheduleLock();
         pullCloudChanges(true);
       }
     }
   });
   window.addEventListener('pagehide', () => {
-    if (data) saveCurrentScroll(true);
+    if (data) {
+      saveCurrentScroll(true);
+      touchActivity();
+    }
   });
   window.addEventListener('focus', () => {
     if (data && cloudUser && isSessionUnlocked && !document.hidden && !isAuthenticating && !isSigningOut) {
