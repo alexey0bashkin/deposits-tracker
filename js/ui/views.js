@@ -9,6 +9,8 @@ import {
 } from '../core/utils.js';
 import { navIcons } from './components.js';
 
+const HISTORY_PAGE_SIZE = 10;
+
 function normalizeSearch(val) {
   return String(val ?? '')
     .toLowerCase()
@@ -66,7 +68,7 @@ function matchesAnyInfo(parts, query) {
   });
 }
 
-function accountSearchParts(a, data, bankName, accountCalc) {
+function accountSearchParts(a, data, bankName, accountCalc, txByAccount = null, histByAccount = null) {
   const c = accountCalc(a);
   const bankObj = data.banks.find(b => b.id === a.bankId);
   const statusMap = {
@@ -74,8 +76,8 @@ function accountSearchParts(a, data, bankName, accountCalc) {
     closed: 'закрытый закрыт',
     archived: 'архивный архив'
   };
-  const accTxs = (data.transactions || []).filter(t => t.accountId === a.id);
-  const accHist = (data.history || []).filter(h => h.accountId === a.id);
+  const accTxs = txByAccount ? (txByAccount.get(a.id) || []) : (data.transactions || []).filter(t => t.accountId === a.id);
+  const accHist = histByAccount ? (histByAccount.get(a.id) || []) : (data.history || []).filter(h => h.accountId === a.id);
 
   return [
     a.name,
@@ -274,37 +276,41 @@ export function accountRowItem(a, ctx, calendarEvent = null, { showActions = tru
 export function dashboardView(ctx) {
   const { data, hideBalances, activeAccounts, accountCalc, bankName, ownerName, activeTaxLimit, eventRecords } = ctx;
   const accounts = activeAccounts();
-  const sortedByBiggest = [...accounts].sort(
-    (a, b) => accountCalc(b).principalBalance - accountCalc(a).principalBalance
-  );
+  const calcEntries = accounts.map(a => ({ a, c: accountCalc(a) }));
+
+  const sortedByBiggest = [...calcEntries]
+    .sort((x, y) => y.c.principalBalance - x.c.principalBalance)
+    .map(x => x.a);
 
   const mask = str => (hideBalances ? '••••••' : str);
   const currentYear = new Date().getFullYear();
 
   const totals = {};
-  accounts.forEach(a => {
-    totals[a.currency] = (totals[a.currency] || 0) + accountCalc(a).principalBalance;
-  });
+  for (const { a, c } of calcEntries) {
+    totals[a.currency] = (totals[a.currency] || 0) + c.principalBalance;
+  }
   const currencies = Object.entries(totals);
   const primaryCurrency = totals[data.settings.currency] !== undefined
     ? data.settings.currency
     : (currencies[0]?.[0] || data.settings.currency || 'RUB');
   const primaryTotal = totals[primaryCurrency] || 0;
 
-  const primaryAccounts = accounts.filter(a => a.currency === primaryCurrency);
+  const primaryEntries = calcEntries.filter(({ a }) => a.currency === primaryCurrency);
+  const ownersById = new Map((data.owners || []).map(p => [p.id, p]));
+  const banksById = new Map((data.banks || []).map(b => [b.id, b]));
 
   const ownerTotalsMap = new Map();
-  for (const a of primaryAccounts) {
+  for (const { a, c } of primaryEntries) {
     const oId = a.ownerId || 'default_owner';
     const cur = ownerTotalsMap.get(oId) || { ownerId: oId, total: 0, accountsCount: 0 };
-    cur.total += accountCalc(a).principalBalance;
+    cur.total += c.principalBalance;
     cur.accountsCount += 1;
     ownerTotalsMap.set(oId, cur);
   }
 
   const ownerTotals = [...ownerTotalsMap.values()]
     .map(o => {
-      const personObj = (data.owners || []).find(p => p.id === o.ownerId);
+      const personObj = ownersById.get(o.ownerId);
       const exactPct = primaryTotal > 0 ? (o.total / primaryTotal) * 100 : 0;
       return {
         ...o,
@@ -316,33 +322,33 @@ export function dashboardView(ctx) {
     })
     .sort((a, b) => b.total - a.total);
 
-  const profitEndOfTerm = primaryAccounts.reduce((s, a) => s + accountCalc(a).netProfit, 0);
-  const taxableInterest = primaryAccounts
-    .filter(a => !(a.currency === 'RUB' && Number(a.rate || 0) <= 1))
-    .reduce((s, a) => s + accountCalc(a).interest, 0);
+  let profitEndOfTerm = 0;
+  let taxableInterest = 0;
+  let weightedRateNum = 0;
+  let dailyIncome = 0;
 
-  const weightedRate = primaryTotal > 0
-    ? primaryAccounts.reduce((s, a) => s + accountCalc(a).principalBalance * Number(a.rate || 0), 0) / primaryTotal
-    : 0;
+  for (const { a, c } of primaryEntries) {
+    profitEndOfTerm += c.netProfit;
+    const rate = Number(a.rate || 0);
+    if (!(a.currency === 'RUB' && rate <= 1)) taxableInterest += c.interest;
+    weightedRateNum += c.principalBalance * rate;
+
+    const principal = Number(c.principalBalance ?? a.initialAmount ?? 0) || 0;
+    const daily = Number.isFinite(Number(c.dailyInterest))
+      ? Number(c.dailyInterest)
+      : Number.isFinite(Number(c.dailyAccrual))
+        ? Number(c.dailyAccrual)
+        : (principal * (rate / 100)) / 365;
+    dailyIncome += daily;
+  }
+
+  const weightedRate = primaryTotal > 0 ? weightedRateNum / primaryTotal : 0;
   const monthlyIncome = Math.round((primaryTotal * (weightedRate / 100)) / 12);
 
-  const dailyIncome = primaryAccounts.reduce((sum, a) => {
-  const c = accountCalc(a) || {};
-  const principal = Number(c.principalBalance ?? a.initialAmount ?? 0) || 0;
-  const rate = Number(a.rate || 0);
-  const daily = Number.isFinite(Number(c.dailyInterest))
-    ? Number(c.dailyInterest)
-    : Number.isFinite(Number(c.dailyAccrual))
-      ? Number(c.dailyAccrual)
-      : (principal * (rate / 100)) / 365;
-  return sum + daily;
-}, 0);
-
   const bankMap = new Map();
-  for (const a of primaryAccounts) {
+  for (const { a, c } of primaryEntries) {
     const bId = a.bankId || 'none';
-    const bObj = data.banks.find(b => b.id === bId);
-    const calc = accountCalc(a);
+    const bObj = banksById.get(bId);
     const cur = bankMap.get(bId) || {
       id: bId,
       name: bObj?.name || 'Без банка',
@@ -351,19 +357,20 @@ export function dashboardView(ctx) {
       finalSum: 0,
       ownerMap: new Map()
     };
-    cur.sum += calc.principalBalance;
-    cur.finalSum += calc.finalBalance;
+    cur.sum += c.principalBalance;
+    cur.finalSum += c.finalBalance;
     const oId = a.ownerId || 'default_owner';
     const o = cur.ownerMap.get(oId) || { total: 0, accountsCount: 0 };
-    o.total += calc.principalBalance;
+    o.total += c.principalBalance;
     o.accountsCount += 1;
     cur.ownerMap.set(oId, o);
     bankMap.set(bId, cur);
   }
+
   const bankStats = [...bankMap.values()]
     .map(b => {
       const perOwner = [...b.ownerMap.entries()].map(([oId, o]) => {
-        const personObj = (data.owners || []).find(p => p.id === oId);
+        const personObj = ownersById.get(oId);
         const remaining = ASV_INSURANCE_LIMIT - o.total;
         const exceeded = Math.max(0, o.total - ASV_INSURANCE_LIMIT);
         const pct = Math.min(100, Math.round((o.total / ASV_INSURANCE_LIMIT) * 100));
@@ -382,14 +389,18 @@ export function dashboardView(ctx) {
     })
     .sort((a, b) => b.sum - a.sum);
 
-  const typeStats = Object.entries(TYPE_NAMES)
-    .map(([key, label]) => ({
-      key,
-      label: key === 'deposit' ? 'Вклады' : key === 'savings' ? 'Накопительные счета' : key === 'current' ? 'Текущие счета' : 'Карты',
-      sum: primaryAccounts
-        .filter(a => a.type === key)
-        .reduce((s, a) => s + accountCalc(a).principalBalance, 0)
-    }))
+  const typeMap = new Map();
+  for (const { a, c } of primaryEntries) {
+    typeMap.set(a.type, (typeMap.get(a.type) || 0) + c.principalBalance);
+  }
+  const typeLabels = {
+    deposit: 'Вклады',
+    savings: 'Накопительные счета',
+    current: 'Текущие счета',
+    card: 'Карты'
+  };
+  const typeStats = [...typeMap.entries()]
+    .map(([key, sum]) => ({ key, label: typeLabels[key] || TYPE_NAMES[key] || key, sum }))
     .filter(x => x.sum > 0)
     .sort((a, b) => b.sum - a.sum);
 
@@ -403,7 +414,7 @@ export function dashboardView(ctx) {
   const last = data.settings.lastBackupAt;
   const days = last ? Math.floor((Date.now() - new Date(last)) / 86400000) : null;
 
-  const banksCardHTML = primaryAccounts.length ? `
+  const banksCardHTML = primaryEntries.length ? `
     <div class="card">
       <div class="section-head">
         <div>
@@ -473,7 +484,7 @@ export function dashboardView(ctx) {
       </div>
       ${sortedByBiggest.length ? sortedByBiggest.slice(0, 6).map(a => {
         const c = accountCalc(a);
-        const color = data.banks.find(b => b.id === a.bankId)?.color || 'var(--accent)';
+        const color = banksById.get(a.bankId)?.color || 'var(--accent)';
         return `
           <div class="event" data-account="${a.id}" style="cursor:pointer">
             <span class="event-dot" style="background:${esc(color)}"></span>
@@ -532,7 +543,7 @@ export function dashboardView(ctx) {
     </div>
   `;
 
-  const structureTaxCardHTML = primaryAccounts.length ? `
+  const structureTaxCardHTML = primaryEntries.length ? `
     <div class="card">
       <div class="section-head">
         <div>
@@ -675,21 +686,37 @@ export function dashboardView(ctx) {
 
 export function accountsView(ctx) {
   const { data, filterType, searchTerm, sortBy, viewMode = 'cards', bankName, accountCalc } = ctx;
-  let arr = data.accounts
+  const txByAccount = new Map();
+  for (const t of data.transactions || []) {
+    const list = txByAccount.get(t.accountId);
+    if (list) list.push(t);
+    else txByAccount.set(t.accountId, [t]);
+  }
+  const histByAccount = new Map();
+  for (const h of data.history || []) {
+    const list = histByAccount.get(h.accountId);
+    if (list) list.push(h);
+    else histByAccount.set(h.accountId, [h]);
+  }
+
+  const filtered = data.accounts
     .filter(a => filterType === 'all' || a.type === filterType)
-    .filter(a => matchesAnyInfo(accountSearchParts(a, data, bankName, accountCalc), searchTerm));
+    .filter(a => matchesAnyInfo(accountSearchParts(a, data, bankName, accountCalc, txByAccount, histByAccount), searchTerm))
+    .map(a => ({ a, c: accountCalc(a), dur: accountDurationDays(a) }));
 
   if (sortBy === 'balanceDesc') {
-    arr.sort((a, b) => accountCalc(b).principalBalance - accountCalc(a).principalBalance);
+    filtered.sort((x, y) => y.c.principalBalance - x.c.principalBalance);
   } else if (sortBy === 'rateDesc') {
-    arr.sort((a, b) => Number(b.rate || 0) - Number(a.rate || 0));
+    filtered.sort((x, y) => Number(y.a.rate || 0) - Number(x.a.rate || 0));
   } else if (sortBy === 'durationAsc') {
-    arr.sort((a, b) => (accountDurationDays(a) ?? Number.MAX_SAFE_INTEGER) - (accountDurationDays(b) ?? Number.MAX_SAFE_INTEGER));
+    filtered.sort((x, y) => (x.dur ?? Number.MAX_SAFE_INTEGER) - (y.dur ?? Number.MAX_SAFE_INTEGER));
   } else if (sortBy === 'durationDesc') {
-    arr.sort((a, b) => (accountDurationDays(b) ?? -1) - (accountDurationDays(a) ?? -1));
+    filtered.sort((x, y) => (y.dur ?? -1) - (x.dur ?? -1));
   } else {
-    arr.sort((a, b) => String(a[sortBy] || '9999').localeCompare(String(b[sortBy] || '9999')));
+    filtered.sort((x, y) => String(x.a[sortBy] || '9999').localeCompare(String(y.a[sortBy] || '9999')));
   }
+
+  const arr = filtered.map(x => x.a);
 
   return `
     <div class="card">
@@ -950,6 +977,7 @@ export function historyView(ctx) {
     historySearchTerm = '',
     historyFilterType = 'all',
     historySortBy = 'dateDesc',
+    historyLimit = HISTORY_PAGE_SIZE,
     viewMode = 'cards'
   } = ctx;
   const mask = str => (hideBalances ? '••••••' : str);
@@ -964,8 +992,12 @@ export function historyView(ctx) {
     edit: 'Изменение данных'
   };
 
-  const enriched = (data.history || []).map(h => {
-    const acc = data.accounts.find(a => a.id === h.accountId) || h.snapshot || {};
+  const accountsById = new Map((data.accounts || []).map(a => [a.id, a]));
+  const rawHistory = data.history || [];
+  const hasQuery = Boolean(normalizeSearch(historySearchTerm));
+
+  const enriched = rawHistory.map(h => {
+    const acc = accountsById.get(h.accountId) || h.snapshot || {};
     const accName = acc.name || 'Счёт удалён';
     const currency = acc.currency || data.settings.currency || 'RUB';
     const isRate = h.type === 'rate';
@@ -992,7 +1024,7 @@ export function historyView(ctx) {
 
   const filtered = enriched.filter(({ h, accName, currency, valueText, label }) => {
     if (historyFilterType !== 'all' && h.type !== historyFilterType) return false;
-    if (historySearchTerm) {
+    if (hasQuery) {
       const parts = [
         label,
         h.type,
@@ -1015,21 +1047,23 @@ export function historyView(ctx) {
     filtered.sort((a, b) => String(b.h.date || '').localeCompare(String(a.h.date || '')) || String(b.h.createdAt || '').localeCompare(String(a.h.createdAt || '')));
   }
 
-  const shown = filtered.slice(0, 250);
+  const effectiveLimit = Math.max(HISTORY_PAGE_SIZE, Number(historyLimit) || HISTORY_PAGE_SIZE);
+  const shown = filtered.slice(0, effectiveLimit);
+  const remaining = Math.max(0, filtered.length - shown.length);
 
   return `
     <div class="card">
       <div class="section-head">
         <div>
           <h2>Журнал операций</h2>
-          <p>${filtered.length} ${filtered.length === 1 ? 'запись' : filtered.length < 5 ? 'записи' : 'записей'} · нажмите на запись для просмотра</p>
+          <p>Показано ${shown.length} из ${filtered.length} ${filtered.length === 1 ? 'записи' : 'записей'} · нажмите на запись для просмотра</p>
         </div>
         <button data-action="export-csv">Экспорт CSV</button>
       </div>
 
-      ${(data.history || []).length ? `
+      ${rawHistory.length ? `
         <div class="toolbar toolbar-with-view" style="margin-bottom:16px">
-          <input id="history-search" placeholder="Поиск по счёту, операции, сумме, дате…" value="${esc(historySearchTerm)}">
+          <input id="history-search" placeholder="Поиск по всей истории: счёт, операция, сумма, дата…" value="${esc(historySearchTerm)}">
           <select id="history-type-filter">
             <option value="all" ${historyFilterType === 'all' ? 'selected' : ''}>Все операции</option>
             ${Object.entries(labels).map(([k, v]) => `<option value="${k}" ${historyFilterType === k ? 'selected' : ''}>${v}</option>`).join('')}
@@ -1087,10 +1121,20 @@ export function historyView(ctx) {
       `) : `
         <div class="empty">
           <div class="emoji">◷</div>
-          <strong>${(data.history || []).length ? 'Ничего не найдено' : 'История пока пуста'}</strong>
-          <span>${(data.history || []).length ? 'Попробуйте изменить запрос или фильтр.' : 'Здесь появятся операции и изменения счетов.'}</span>
+          <strong>${rawHistory.length ? 'Ничего не найдено' : 'История пока пуста'}</strong>
+          <span>${rawHistory.length ? 'Попробуйте изменить запрос или фильтр.' : 'Здесь появятся операции и изменения счетов.'}</span>
         </div>
       `}
+
+      ${remaining > 0 ? `
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">
+          <span class="muted small">Осталось ещё ${remaining} ${remaining === 1 ? 'запись' : remaining < 5 ? 'записи' : 'записей'}</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="primary" data-action="history-load-more">Показать ещё ${Math.min(HISTORY_PAGE_SIZE, remaining)}</button>
+            <button type="button" data-action="history-show-all">Показать все</button>
+          </div>
+        </div>
+      ` : ''}
     </div>
   `;
 }
@@ -1445,29 +1489,39 @@ export function peopleView(ctx) {
   const currentYear = new Date().getFullYear();
   const taxLimit = activeTaxLimit(currentYear);
 
-  const enriched = owners.map(person => {
-    const accs = (data.accounts || []).filter(
-      a => a.status === 'active' && (a.ownerId || 'default_owner') === person.id
-    );
-    const totalRub = accs
-      .filter(a => a.currency === 'RUB')
-      .reduce((s, a) => s + ctx.accountCalc(a).principalBalance, 0);
-    const profitRub = accs
-      .filter(a => a.currency === 'RUB')
-      .reduce((s, a) => s + ctx.accountCalc(a).netProfit, 0);
-    const hasExceeded = accs.some(a => {
-      const bankAccs = accs.filter(x => x.bankId === a.bankId && x.currency === 'RUB');
-      const bankSum = bankAccs.reduce((sum, x) => sum + ctx.accountCalc(x).principalBalance, 0);
-      return bankSum > ASV_INSURANCE_LIMIT;
-    });
+  const activeByOwner = new Map();
+  for (const a of data.accounts || []) {
+    if (a.status !== 'active') continue;
+    const oId = a.ownerId || 'default_owner';
+    const list = activeByOwner.get(oId);
+    if (list) list.push(a);
+    else activeByOwner.set(oId, [a]);
+  }
 
-    return {
-      person,
-      accs,
-      totalRub,
-      profitRub,
-      hasExceeded
-    };
+  const enriched = owners.map(person => {
+    const accs = activeByOwner.get(person.id) || [];
+    let totalRub = 0;
+    let profitRub = 0;
+    const bankRubMap = new Map();
+
+    for (const a of accs) {
+      if (a.currency !== 'RUB') continue;
+      const c = ctx.accountCalc(a);
+      totalRub += c.principalBalance;
+      profitRub += c.netProfit;
+      const bId = a.bankId || 'none';
+      bankRubMap.set(bId, (bankRubMap.get(bId) || 0) + c.principalBalance);
+    }
+
+    let hasExceeded = false;
+    for (const sum of bankRubMap.values()) {
+      if (sum > ASV_INSURANCE_LIMIT) {
+        hasExceeded = true;
+        break;
+      }
+    }
+
+    return { person, accs, totalRub, profitRub, hasExceeded };
   });
 
   const filtered = enriched.filter(({ person, accs, totalRub, hasExceeded }) => {
