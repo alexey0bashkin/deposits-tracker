@@ -1,3 +1,11 @@
+import {
+  registerPushServiceWorker,
+  subscribeWebPush,
+  syncReminderQueue
+} from './core/push.js';
+
+const VAPID_PUBLIC_KEY = 'ВСТАВЬ_СЮДА_PUBLIC_KEY_ИЗ_WEB_PUSH';
+
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { exportPDFReport } from './core/report.js';
 
@@ -533,7 +541,17 @@ function save() {
 
   const tasks = [];
   if (password) tasks.push(writeVaultQueued(structuredClone(data), password));
-  if (cloudUser) tasks.push(syncCloudNow());
+  if (cloudUser) {
+    tasks.push(syncCloudNow());
+    tasks.push(
+      syncReminderQueue(
+        supabase,
+        cloudUser,
+        collectAllCalendarEvents(),
+        data.settings.calendar?.alarmDays || [14, 7, 1]
+      ).catch(err => console.warn('reminder_queue sync failed:', err?.message || err))
+    );
+  }
   return Promise.all(tasks);
 }
 
@@ -2117,9 +2135,18 @@ async function toggleBiometric() {
 }
 
 async function requestNotifications() {
-  if (!('Notification' in window)) return toast('Уведомления не поддерживаются');
-  const p = await Notification.requestPermission();
-  toast(p === 'granted' ? 'Разрешение на уведомления получено' : 'Разрешение не предоставлено');
+  try {
+    await subscribeWebPush(supabase, cloudUser, VAPID_PUBLIC_KEY);
+    await syncReminderQueue(
+      supabase,
+      cloudUser,
+      collectAllCalendarEvents(),
+      data?.settings?.calendar?.alarmDays || [14, 7, 1]
+    );
+    toast('Web Push включён');
+  } catch (err) {
+    toast(err.message || 'Не удалось включить уведомления');
+  }
 }
 
 function installSwipeRefresh() {
@@ -2350,15 +2377,13 @@ supabase.auth.onAuthStateChange((event, session) => {
   }
 });
 
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.unregister())).catch(() => {});
-}
 if ('caches' in window) {
   caches.keys().then(keys => keys.forEach(k => caches.delete(k))).catch(() => {});
 }
 
 applyTheme(localStorage.getItem('dt_theme') || 'auto');
 showPreloader();
+registerPushServiceWorker().catch(() => {});
 installGlobal();
 installSwipeRefresh();
 setup();
