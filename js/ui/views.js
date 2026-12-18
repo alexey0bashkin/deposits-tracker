@@ -11,6 +11,60 @@ import { navIcons } from './components.js';
 
 const HISTORY_PAGE_SIZE = 10;
 
+const CURRENCY_TOKENS = {
+  RUB: 'rub руб рублей ₽',
+  USD: 'usd доллар долларов $',
+  EUR: 'eur евро €',
+  GBP: 'gbp фунт фунтов £',
+  CHF: 'chf франк франков',
+  CNY: 'cny юань юаней ¥'
+};
+
+const ACCOUNT_STATUS_LABELS = {
+  active: 'активный действующий',
+  closed: 'закрытый закрыт',
+  archived: 'архивный архив'
+};
+
+const TYPE_LABELS = {
+  deposit: 'Вклады',
+  savings: 'Накопительные счета',
+  current: 'Текущие счета',
+  card: 'Карты'
+};
+
+const HISTORY_LABELS = {
+  create: 'Создание',
+  deposit: 'Пополнение',
+  withdraw: 'Снятие',
+  rate: 'Изменение ставки',
+  adjustment: 'Корректировка суммы',
+  close: 'Закрытие',
+  interest: 'Начисление процентов',
+  edit: 'Изменение данных'
+};
+
+const ALARM_OPTIONS = [
+  [0, 'День в день'],
+  [1, 'За 1 день'],
+  [3, 'За 3 дня'],
+  [7, 'За 7 дней'],
+  [14, 'За 14 дней'],
+  [30, 'За 30 дней']
+];
+
+const CURRENCIES = ['RUB', 'USD', 'EUR', 'GBP', 'CHF', 'CNY'];
+
+function pluralRu(n, one, few, many) {
+  const abs = Math.abs(Number(n) || 0);
+  const mod100 = abs % 100;
+  if (mod100 >= 11 && mod100 <= 14) return many;
+  const mod10 = abs % 10;
+  if (mod10 === 1) return one;
+  if (mod10 >= 2 && mod10 <= 4) return few;
+  return many;
+}
+
 function normalizeSearch(val) {
   return String(val ?? '')
     .toLowerCase()
@@ -40,15 +94,7 @@ function dateSearchTokens(iso) {
 }
 
 function currencySearchTokens(curr) {
-  const map = {
-    RUB: 'rub руб рублей ₽',
-    USD: 'usd доллар долларов $',
-    EUR: 'eur евро €',
-    GBP: 'gbp фунт фунтов £',
-    CHF: 'chf франк франков',
-    CNY: 'cny юань юаней ¥'
-  };
-  return map[curr] || String(curr || '');
+  return CURRENCY_TOKENS[curr] || String(curr || '');
 }
 
 function matchesAnyInfo(parts, query) {
@@ -63,21 +109,30 @@ function matchesAnyInfo(parts, query) {
     const dotTok = tok.replace(/,/g, '.');
     if (dotTok !== tok && hay.includes(dotTok)) return true;
     const digits = tok.replace(/[^\d.,]/g, '').replace(/,/g, '.');
-    if (digits.length >= 2 && compactHay.includes(digits)) return true;
-    return false;
+    return digits.length >= 2 && compactHay.includes(digits);
   });
 }
 
+function groupByAccountId(items = []) {
+  const map = new Map();
+  for (const item of items) {
+    const id = item.accountId;
+    const list = map.get(id);
+    if (list) list.push(item);
+    else map.set(id, [item]);
+  }
+  return map;
+}
+
 function accountSearchParts(a, data, bankName, accountCalc, txByAccount = null, histByAccount = null) {
-  const c = accountCalc(a);
+  const c = typeof accountCalc === 'function' ? accountCalc(a) : accountCalc;
   const bankObj = data.banks.find(b => b.id === a.bankId);
-  const statusMap = {
-    active: 'активный действующий',
-    closed: 'закрытый закрыт',
-    archived: 'архивный архив'
-  };
-  const accTxs = txByAccount ? (txByAccount.get(a.id) || []) : (data.transactions || []).filter(t => t.accountId === a.id);
-  const accHist = histByAccount ? (histByAccount.get(a.id) || []) : (data.history || []).filter(h => h.accountId === a.id);
+  const accTxs = txByAccount
+    ? (txByAccount.get(a.id) || [])
+    : (data.transactions || []).filter(t => t.accountId === a.id);
+  const accHist = histByAccount
+    ? (histByAccount.get(a.id) || [])
+    : (data.history || []).filter(h => h.accountId === a.id);
 
   return [
     a.name,
@@ -100,13 +155,24 @@ function accountSearchParts(a, data, bankName, accountCalc, txByAccount = null, 
     dateSearchTokens(a.endDate),
     dateSearchTokens(a.nextInterestDate),
     dateSearchTokens(a.closedAt),
-    statusMap[a.status] || a.status,
+    ACCOUNT_STATUS_LABELS[a.status] || a.status,
     a.capitalization ? 'капитализация' : 'без капитализации',
     a.replenishable ? 'пополняемый' : '',
     a.withdrawable ? 'со снятием' : '',
     ...accTxs.map(t => `${t.comment || ''} ${moneySearchTokens(t.amount, a.currency)} ${dateSearchTokens(t.date)}`),
     ...accHist.map(h => `${h.comment || ''} ${dateSearchTokens(h.date)}`)
   ];
+}
+
+function avatarHTML(name, color, extraClass = '') {
+  const initial = (name || 'Б').trim().slice(0, 1).toUpperCase();
+  return `<div class="bank-avatar ${extraClass}" style="background:${esc(color || '#2563eb')};flex:none">${esc(initial)}</div>`;
+}
+
+function asvColor(exceeded, pct) {
+  if (exceeded > 0) return 'var(--red)';
+  if (pct > 85) return 'var(--yellow)';
+  return 'var(--green)';
 }
 
 function viewToggleHTML(viewMode) {
@@ -131,14 +197,9 @@ function viewToggleHTML(viewMode) {
 function renderCardActionsHTML(actions = []) {
   if (!actions.length) return '';
   return `
-    <div class="acc-card-actions" style="display:flex;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);flex-wrap:wrap">
+    <div class="acc-card-actions">
       ${actions.map(act => `
-        <button
-          type="button"
-          class="${act.cls || ''}"
-          ${act.attrs || ''}
-          style="flex:1 1 0;min-width:96px;justify-content:center;padding:7px 10px;font-size:13px"
-        >${act.label}</button>
+        <button type="button" class="${act.cls || ''}" ${act.attrs || ''}>${act.label}</button>
       `).join('')}
     </div>
   `;
@@ -147,7 +208,7 @@ function renderCardActionsHTML(actions = []) {
 function renderRowActionsHTML(actions = []) {
   if (!actions.length) return '';
   return `
-    <div class="bank-row-actions" style="display:flex;gap:6px;flex:none;align-items:center">
+    <div class="bank-row-actions">
       ${actions.map(act => `
         <button
           type="button"
@@ -155,7 +216,6 @@ function renderRowActionsHTML(actions = []) {
           ${act.attrs || ''}
           title="${esc(act.title || act.label)}"
           aria-label="${esc(act.title || act.label)}"
-          style="padding:6px 8px;font-size:13px"
         >${act.icon || act.label}</button>
       `).join('')}
     </div>
@@ -166,58 +226,56 @@ export function accountCardItem(a, ctx, calendarEvent = null, { showActions = tr
   const { data, hideBalances, bankName, ownerName, accountCalc } = ctx;
   const mask = str => (hideBalances ? '••••••' : str);
   const c = accountCalc(a);
-  const bankObj = data.banks.find(b => b.id === a.bankId);
-  const bankColor = bankObj?.color || '#3390ec';
+  const bankColor = data.banks.find(b => b.id === a.bankId)?.color || '#3390ec';
   const badge = accountRemainingBadge(a, calendarEvent?.date || null);
-  const termText = formatTermText(a);
 
-  const extraButtons = [];
+  const actions = [];
   if (calendarEvent) {
-    extraButtons.push({
+    actions.push({
       label: 'В календарь (.ics)',
       attrs: `data-calendar-add="${a.id}" data-caltype="${calendarEvent.type}"`
     });
   }
   if (showActions) {
-    extraButtons.push(
+    actions.push(
       { label: 'Изменить', attrs: `data-edit-account="${a.id}"` },
       { label: 'Удалить', cls: 'danger', attrs: `data-delete-account="${a.id}"` }
     );
   }
 
   return `
-    <article class="acc-card" data-account="${a.id}" style="--bank-accent:${esc(bankColor)};min-width:0;display:flex;flex-direction:column">
+    <article class="acc-card" data-account="${a.id}" style="--bank-accent:${esc(bankColor)}">
       <div class="acc-card-stripe"></div>
-      <div class="acc-card-head" style="gap:8px;min-width:0">
-        <div class="acc-card-bank" style="min-width:0;overflow:hidden;text-overflow:ellipsis">
-          <span class="color-dot" style="background:${esc(bankColor)};flex:none"></span>
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(bankName(a.bankId))} · ${esc(ownerName(a.ownerId))}</span>
+      <div class="acc-card-head">
+        <div class="acc-card-bank">
+          <span class="color-dot" style="background:${esc(bankColor)}"></span>
+          <span>${esc(bankName(a.bankId))} · ${esc(ownerName(a.ownerId))}</span>
         </div>
-        <span class="pill ${badge.cls}" style="flex:none">${badge.text}</span>
+        <span class="pill ${badge.cls}">${badge.text}</span>
       </div>
 
-      <div class="acc-card-title" style="word-break:break-word">${esc(a.name)}</div>
+      <div class="acc-card-title">${esc(a.name)}</div>
 
-      <div class="acc-card-money" style="gap:8px;flex-wrap:wrap">
+      <div class="acc-card-money">
         <div class="acc-card-sum">${mask(formatMoney(c.principalBalance, a.currency))}</div>
         <div class="acc-card-rate">${Number(a.rate || 0).toFixed(2)}%</div>
       </div>
 
-      <div class="acc-card-term" style="word-break:break-word">${esc(termText)}</div>
+      <div class="acc-card-term">${esc(formatTermText(a))}</div>
 
-      <div class="acc-card-meta" style="gap:6px;flex-wrap:wrap">
+      <div class="acc-card-meta">
         <span>К концу срока: <b class="positive">+${mask(formatMoney(c.netProfit, a.currency))}</b></span>
         <span>${calendarEvent ? `${esc(calendarEvent.typeLabel)} · ${formatDate(calendarEvent.date)}` : (a.endDate ? `До ${formatDate(a.endDate)}` : 'Без срока')}</span>
       </div>
 
-      ${(a.tags && a.tags.length) ? `
-        <div class="acc-card-tags" style="flex-wrap:wrap">
+      ${a.tags?.length ? `
+        <div class="acc-card-tags">
           ${a.tags.slice(0, 4).map(t => `<span class="tag">#${esc(t)}</span>`).join('')}
         </div>
       ` : ''}
 
-      <div style="margin-top:auto">
-        ${renderCardActionsHTML(extraButtons)}
+      <div class="acc-card-footer-btn">
+        ${renderCardActionsHTML(actions)}
       </div>
     </article>
   `;
@@ -227,47 +285,46 @@ export function accountRowItem(a, ctx, calendarEvent = null, { showActions = tru
   const { data, hideBalances, bankName, ownerName, accountCalc } = ctx;
   const mask = str => (hideBalances ? '••••••' : str);
   const c = accountCalc(a);
-  const bankObj = data.banks.find(b => b.id === a.bankId);
-  const bankColor = bankObj?.color || '#3390ec';
+  const bankColor = data.banks.find(b => b.id === a.bankId)?.color || '#3390ec';
   const badge = accountRemainingBadge(a, calendarEvent?.date || null);
   const dateInfo = calendarEvent
     ? `${esc(calendarEvent.typeLabel)} · ${formatDate(calendarEvent.date)}`
     : (a.endDate ? `до ${formatDate(a.endDate)}` : 'без срока');
 
-  const rowActions = [];
+  const actions = [];
   if (calendarEvent) {
-    rowActions.push({
+    actions.push({
       label: '.ics',
       title: 'Добавить в календарь (.ics)',
       attrs: `data-calendar-add="${a.id}" data-caltype="${calendarEvent.type}"`
     });
   }
   if (showActions) {
-    rowActions.push(
+    actions.push(
       { label: 'Изменить', icon: '✎', title: 'Изменить счёт', attrs: `data-edit-account="${a.id}"` },
       { label: 'Удалить', icon: '✕', cls: 'danger', title: 'Удалить счёт', attrs: `data-delete-account="${a.id}"` }
     );
   }
 
   return `
-    <div class="acc-row" data-account="${a.id}" style="--bank-accent:${esc(bankColor)};min-width:0;flex-wrap:wrap;gap:10px">
-      <div class="acc-row-main" style="min-width:0;flex:1 1 240px">
-        <span class="color-dot" style="background:${esc(bankColor)};flex:none"></span>
-        <div class="acc-row-info" style="min-width:0;flex:1">
-          <div class="acc-row-title-line" style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0">
-            <strong style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.name)}</strong>
-            <span class="pill ${badge.cls}" style="flex:none">${badge.text}</span>
+    <div class="acc-row" data-account="${a.id}" style="--bank-accent:${esc(bankColor)}">
+      <div class="acc-row-main">
+        <span class="color-dot" style="background:${esc(bankColor)}"></span>
+        <div class="acc-row-info">
+          <div class="acc-row-title-line">
+            <strong>${esc(a.name)}</strong>
+            <span class="pill ${badge.cls}">${badge.text}</span>
           </div>
-          <small style="display:block;word-break:break-word">${esc(bankName(a.bankId))} · ${esc(ownerName(a.ownerId))} · ${Number(a.rate || 0).toFixed(2)}% · ${dateInfo}</small>
+          <small>${esc(bankName(a.bankId))} · ${esc(ownerName(a.ownerId))} · ${Number(a.rate || 0).toFixed(2)}% · ${dateInfo}</small>
         </div>
       </div>
 
-      <div class="acc-row-right" style="gap:10px;flex-wrap:wrap;justify-content:flex-end">
-        <div class="acc-row-money" style="text-align:right">
+      <div class="acc-row-right">
+        <div class="acc-row-money">
           <b>${mask(formatMoney(c.principalBalance, a.currency))}</b>
-          <span class="positive small" style="display:block">+${mask(formatMoney(c.netProfit, a.currency))}</span>
+          <span class="positive small">+${mask(formatMoney(c.netProfit, a.currency))}</span>
         </div>
-        ${renderRowActionsHTML(rowActions)}
+        ${renderRowActionsHTML(actions)}
       </div>
     </div>
   `;
@@ -393,14 +450,8 @@ export function dashboardView(ctx) {
   for (const { a, c } of primaryEntries) {
     typeMap.set(a.type, (typeMap.get(a.type) || 0) + c.principalBalance);
   }
-  const typeLabels = {
-    deposit: 'Вклады',
-    savings: 'Накопительные счета',
-    current: 'Текущие счета',
-    card: 'Карты'
-  };
   const typeStats = [...typeMap.entries()]
-    .map(([key, sum]) => ({ key, label: typeLabels[key] || TYPE_NAMES[key] || key, sum }))
+    .map(([key, sum]) => ({ key, label: TYPE_LABELS[key] || TYPE_NAMES[key] || key, sum }))
     .filter(x => x.sum > 0)
     .sort((a, b) => b.sum - a.sum);
 
@@ -431,8 +482,7 @@ export function dashboardView(ctx) {
       <div class="legend-list">
         ${bankStats.map(b => {
           const pct = primaryTotal > 0 ? Math.round((b.sum / primaryTotal) * 100) : 0;
-          const isNamedBank = b.id !== 'none' && primaryCurrency === 'RUB';
-          const showOwners = isNamedBank && b.perOwner && b.perOwner.length > 0;
+          const showOwners = b.id !== 'none' && primaryCurrency === 'RUB' && b.perOwner?.length;
           return `
             <div class="bank-legend-item" ${b.id !== 'none' ? `data-open-bank="${esc(b.id)}"` : ''}>
               <div class="legend-row">
@@ -443,28 +493,25 @@ export function dashboardView(ctx) {
               </div>
               ${showOwners ? `
                 <div class="bank-owners-sublist">
-                  ${b.perOwner.map(p => {
-                    const col = p.exceeded > 0 ? 'var(--red)' : p.pct > 85 ? 'var(--yellow)' : 'var(--green)';
-                    return `
-                      <div class="bank-owner-subrow">
-                        <div class="bank-owner-subhead">
-                          <span class="bank-owner-label">
-                            <i class="color-dot" style="width:7px;height:7px;background:${esc(p.personColor)}"></i>
-                            <b>${esc(p.personName)}</b>
-                            <span class="muted">· ${mask(formatMoney(p.totalRub, 'RUB'))}</span>
-                          </span>
-                          <span class="bank-owner-limit ${p.exceeded > 0 ? 'negative' : 'muted'}">
-                            ${p.exceeded > 0
-                              ? `превышение +${mask(formatMoney(p.exceeded, 'RUB'))}`
-                              : `свободно ${mask(formatMoney(p.remaining, 'RUB'))}`}
-                          </span>
-                        </div>
-                        <div class="progress" style="height:4px">
-                          <span style="width:${p.pct}%;background:${col}"></span>
-                        </div>
+                  ${b.perOwner.map(p => `
+                    <div class="bank-owner-subrow">
+                      <div class="bank-owner-subhead">
+                        <span class="bank-owner-label">
+                          <i class="color-dot" style="width:7px;height:7px;background:${esc(p.personColor)}"></i>
+                          <b>${esc(p.personName)}</b>
+                          <span class="muted">· ${mask(formatMoney(p.totalRub, 'RUB'))}</span>
+                        </span>
+                        <span class="bank-owner-limit ${p.exceeded > 0 ? 'negative' : 'muted'}">
+                          ${p.exceeded > 0
+                            ? `превышение +${mask(formatMoney(p.exceeded, 'RUB'))}`
+                            : `свободно ${mask(formatMoney(p.remaining, 'RUB'))}`}
+                        </span>
                       </div>
-                    `;
-                  }).join('')}
+                      <div class="progress" style="height:4px">
+                        <span style="width:${p.pct}%;background:${asvColor(p.exceeded, p.pct)}"></span>
+                      </div>
+                    </div>
+                  `).join('')}
                 </div>
               ` : ''}
             </div>`;
@@ -521,7 +568,8 @@ export function dashboardView(ctx) {
         <div class="event-list">
           ${events.slice(0, 6).map(e => {
             const d = daysTo(e.date);
-            const badgeClass = d === 0 ? 'red' : d <= 7 ? 'yellow' : '';
+            const badgeClass = d <= 0 ? 'red' : d <= 7 ? 'yellow' : '';
+            const badgeText = d < 0 ? 'Просрочено' : d === 0 ? 'Сегодня' : `${d} дн.`;
             return `
               <div class="event" data-account="${e.account.id}" style="cursor:pointer">
                 <span class="event-dot"></span>
@@ -529,7 +577,7 @@ export function dashboardView(ctx) {
                   <strong>${esc(e.title)}</strong>
                   <small>${esc(bankName(e.account.bankId))} · ${formatDate(e.date)}</small>
                 </div>
-                <span class="pill ${badgeClass}">${d === 0 ? 'Сегодня' : `${d} дн.`}</span>
+                <span class="pill ${badgeClass}">${badgeText}</span>
               </div>`;
           }).join('')}
         </div>
@@ -627,7 +675,7 @@ export function dashboardView(ctx) {
         </div>
       ` : ''}
 
-      <div class="hero-metrics">
+      <div class="hero-metrics" style="grid-template-columns:repeat(4,minmax(0,1fr))">
         <div class="hero-metric">
           <span>За день (~)</span>
           <strong>+${mask(formatMoney(dailyIncome, primaryCurrency))}</strong>
@@ -686,32 +734,26 @@ export function dashboardView(ctx) {
 
 export function accountsView(ctx) {
   const { data, filterType, searchTerm, sortBy, viewMode = 'cards', bankName, accountCalc } = ctx;
-  const txByAccount = new Map();
-  for (const t of data.transactions || []) {
-    const list = txByAccount.get(t.accountId);
-    if (list) list.push(t);
-    else txByAccount.set(t.accountId, [t]);
-  }
-  const histByAccount = new Map();
-  for (const h of data.history || []) {
-    const list = histByAccount.get(h.accountId);
-    if (list) list.push(h);
-    else histByAccount.set(h.accountId, [h]);
-  }
+  const txByAccount = groupByAccountId(data.transactions);
+  const histByAccount = groupByAccountId(data.history);
 
   const filtered = data.accounts
     .filter(a => filterType === 'all' || a.type === filterType)
-    .filter(a => matchesAnyInfo(accountSearchParts(a, data, bankName, accountCalc, txByAccount, histByAccount), searchTerm))
-    .map(a => ({ a, c: accountCalc(a), dur: accountDurationDays(a) }));
+    .map(a => ({ a, c: accountCalc(a), dur: accountDurationDays(a) }))
+    .filter(({ a, c }) => matchesAnyInfo(
+      accountSearchParts(a, data, bankName, () => c, txByAccount, histByAccount),
+      searchTerm
+    ));
 
-  if (sortBy === 'balanceDesc') {
-    filtered.sort((x, y) => y.c.principalBalance - x.c.principalBalance);
-  } else if (sortBy === 'rateDesc') {
-    filtered.sort((x, y) => Number(y.a.rate || 0) - Number(x.a.rate || 0));
-  } else if (sortBy === 'durationAsc') {
-    filtered.sort((x, y) => (x.dur ?? Number.MAX_SAFE_INTEGER) - (y.dur ?? Number.MAX_SAFE_INTEGER));
-  } else if (sortBy === 'durationDesc') {
-    filtered.sort((x, y) => (y.dur ?? -1) - (x.dur ?? -1));
+  const sorters = {
+    balanceDesc: (x, y) => y.c.principalBalance - x.c.principalBalance,
+    rateDesc: (x, y) => Number(y.a.rate || 0) - Number(x.a.rate || 0),
+    durationAsc: (x, y) => (x.dur ?? Number.MAX_SAFE_INTEGER) - (y.dur ?? Number.MAX_SAFE_INTEGER),
+    durationDesc: (x, y) => (y.dur ?? -1) - (x.dur ?? -1)
+  };
+
+  if (sorters[sortBy]) {
+    filtered.sort(sorters[sortBy]);
   } else {
     filtered.sort((x, y) => String(x.a[sortBy] || '9999').localeCompare(String(y.a[sortBy] || '9999')));
   }
@@ -723,7 +765,7 @@ export function accountsView(ctx) {
       <div class="section-head">
         <div>
           <h2>Активы и продукты</h2>
-          <p>${arr.length} ${arr.length === 1 ? 'счёт' : arr.length < 5 ? 'счёта' : 'счетов'}</p>
+          <p>${arr.length} ${pluralRu(arr.length, 'счёт', 'счёта', 'счетов')}</p>
         </div>
         <button class="primary" data-action="add-account">＋ Новый счёт</button>
       </div>
@@ -745,15 +787,10 @@ export function accountsView(ctx) {
         ${viewToggleHTML(viewMode)}
       </div>
 
-      ${arr.length ? (viewMode === 'list' ? `
-        <div class="acc-rows-list">
-          ${arr.map(a => accountRowItem(a, ctx)).join('')}
-        </div>
-      ` : `
-        <div class="acc-cards-grid">
-          ${arr.map(a => accountCardItem(a, ctx)).join('')}
-        </div>
-      `) : `
+      ${arr.length ? (viewMode === 'list'
+        ? `<div class="acc-rows-list">${arr.map(a => accountRowItem(a, ctx)).join('')}</div>`
+        : `<div class="acc-cards-grid">${arr.map(a => accountCardItem(a, ctx)).join('')}</div>`
+      ) : `
         <div class="empty">
           <div class="emoji">▤</div>
           <strong>${data.accounts.length ? 'Ничего не найдено' : 'Пока нет вкладов и счетов'}</strong>
@@ -771,22 +808,6 @@ export function banksView(ctx) {
   const active = activeAccounts();
 
   const items = data.banks
-    .filter(b => {
-      const allBankAccs = data.accounts.filter(a => a.bankId === b.id);
-      const totalRub = active
-        .filter(x => x.bankId === b.id && x.currency === 'RUB')
-        .reduce((s, x) => s + accountCalc(x).principalBalance, 0);
-
-      const parts = [
-        b.name,
-        b.comment,
-        b.url,
-        moneySearchTokens(totalRub, 'RUB'),
-        `${allBankAccs.length} счетов вкладов`,
-        ...allBankAccs.flatMap(a => accountSearchParts(a, data, bankName, accountCalc))
-      ];
-      return matchesAnyInfo(parts, bankSearchTerm);
-    })
     .map(b => {
       const allBankAccs = data.accounts.filter(a => a.bankId === b.id);
       const bankAccs = active.filter(x => x.bankId === b.id && x.currency === 'RUB');
@@ -799,46 +820,34 @@ export function banksView(ctx) {
         const remaining = ASV_INSURANCE_LIMIT - total;
         const exceeded = Math.max(0, total - ASV_INSURANCE_LIMIT);
         const pct = Math.min(100, Math.round((total / ASV_INSURANCE_LIMIT) * 100));
-        return {
-          ownerId: oId,
-          personName: ownerName(oId),
-          totalRub: total,
-          remaining,
-          exceeded,
-          pct,
-          accountsCount: accs.length
-        };
+        return { ownerId: oId, personName: ownerName(oId), totalRub: total, remaining, exceeded, pct, accountsCount: accs.length };
       });
 
       const totalFree = perOwner.reduce((s, p) => s + (p.exceeded > 0 ? -p.exceeded : p.remaining), 0);
+      return { bank: b, allBankAccs, allCount: allBankAccs.length, totalRub: bankTotal, perOwner, totalFree };
+    })
+    .filter(({ bank: b, allBankAccs, totalRub }) => matchesAnyInfo([
+      b.name, b.comment, b.url,
+      moneySearchTokens(totalRub, 'RUB'),
+      `${allBankAccs.length} счетов вкладов`,
+      ...allBankAccs.flatMap(a => accountSearchParts(a, data, bankName, accountCalc))
+    ], bankSearchTerm));
 
-      return {
-        bank: b,
-        allCount: allBankAccs.length,
-        totalRub: bankTotal,
-        perOwner,
-        totalFree
-      };
-    });
-
-  if (bankSortBy === 'balanceDesc') {
-    items.sort((a, b) => b.totalRub - a.totalRub || a.bank.name.localeCompare(b.bank.name, 'ru'));
-  } else if (bankSortBy === 'balanceAsc') {
-    items.sort((a, b) => a.totalRub - b.totalRub || a.bank.name.localeCompare(b.bank.name, 'ru'));
-  } else if (bankSortBy === 'asvFreeDesc') {
-    items.sort((a, b) => b.totalFree - a.totalFree || a.bank.name.localeCompare(b.bank.name, 'ru'));
-  } else if (bankSortBy === 'accountsDesc') {
-    items.sort((a, b) => b.allCount - a.allCount || b.totalRub - a.totalRub);
-  } else if (bankSortBy === 'name') {
-    items.sort((a, b) => a.bank.name.localeCompare(b.bank.name, 'ru'));
-  }
+  const sorters = {
+    balanceDesc: (a, b) => b.totalRub - a.totalRub || a.bank.name.localeCompare(b.bank.name, 'ru'),
+    balanceAsc: (a, b) => a.totalRub - b.totalRub || a.bank.name.localeCompare(b.bank.name, 'ru'),
+    asvFreeDesc: (a, b) => b.totalFree - a.totalFree || a.bank.name.localeCompare(b.bank.name, 'ru'),
+    accountsDesc: (a, b) => b.allCount - a.allCount || b.totalRub - a.totalRub,
+    name: (a, b) => a.bank.name.localeCompare(b.bank.name, 'ru')
+  };
+  items.sort(sorters[bankSortBy] || sorters.balanceDesc);
 
   return `
     <div class="card">
       <div class="section-head">
         <div>
           <h2>Финансовые организации</h2>
-          <p>${items.length} ${items.length === 1 ? 'банк' : items.length < 5 ? 'банка' : 'банков'} · лимит АСВ 1 400 000 ₽ на каждого человека в каждом банке</p>
+          <p>${items.length} ${pluralRu(items.length, 'банк', 'банка', 'банков')} · лимит АСВ 1 400 000 ₽ на каждого человека в каждом банке</p>
         </div>
         <button class="primary" data-action="add-bank">＋ Добавить</button>
       </div>
@@ -859,104 +868,83 @@ export function banksView(ctx) {
 
       ${items.length ? (viewMode === 'list' ? `
         <div class="bank-rows-list">
-          ${items.map(({ bank: b, allCount, totalRub, perOwner }) => {
-            const color = b.color || '#2563eb';
-            const initial = (b.name || 'Б').trim().slice(0, 1).toUpperCase();
-
-            return `
-              <div class="bank-row" data-open-bank="${b.id}" style="--bank-accent:${esc(color)};min-width:0;flex-wrap:wrap;gap:10px;cursor:pointer">
-                <div class="bank-row-main" style="min-width:0;flex:1 1 220px">
-                  <div class="bank-avatar bank-avatar-sm" style="background:${esc(color)};flex:none">${esc(initial)}</div>
-                  <div class="bank-row-info" style="min-width:0">
-                    <strong style="word-break:break-word">${esc(b.name)}</strong>
-                    ${perOwner.length ? perOwner.map(p => {
-                      const col = p.exceeded > 0 ? 'negative' : 'positive';
-                      return `
-                        <small class="${col}" style="display:block;word-break:break-word">
-                          ${esc(p.personName)} · ${mask(formatMoney(p.totalRub, 'RUB'))} / ${formatMoney(ASV_INSURANCE_LIMIT, 'RUB')} ·
-                          ${p.exceeded > 0 ? `Превышение: +${mask(formatMoney(p.exceeded, 'RUB'))}` : `Свободно: ${mask(formatMoney(p.remaining, 'RUB'))}`}
-                        </small>
-                        <div class="progress" style="height:4px;margin-top:4px;max-width:200px">
-                          <span style="width:${p.pct}%;background:${p.exceeded > 0 ? 'var(--red)' : p.pct > 85 ? 'var(--yellow)' : 'var(--green)'}"></span>
-                        </div>
-                      `;
-                    }).join('') : `<small class="muted">Нет активных вкладов в ₽</small>`}
-                  </div>
-                </div>
-
-                <div class="bank-row-right" style="gap:10px;flex-wrap:wrap;justify-content:flex-end">
-                  <div class="bank-row-money" style="text-align:right">
-                    <b>${mask(formatMoney(totalRub, 'RUB'))}</b>
-                    <span class="small muted" style="display:block">${allCount} ${allCount === 1 ? 'счёт' : allCount < 5 ? 'счёта' : 'счетов'}</span>
-                  </div>
-                  ${renderRowActionsHTML([
-                    { label: 'Изменить', icon: '✎', title: 'Изменить банк', attrs: `data-edit-bank="${b.id}"` },
-                    { label: 'Удалить', icon: '✕', cls: 'danger', title: 'Удалить банк', attrs: `data-delete-bank="${b.id}"` }
-                  ])}
+          ${items.map(({ bank: b, allCount, totalRub, perOwner }) => `
+            <div class="bank-row" data-open-bank="${b.id}" style="--bank-accent:${esc(b.color || '#2563eb')}">
+              <div class="bank-row-main">
+                ${avatarHTML(b.name, b.color, 'bank-avatar-sm')}
+                <div class="bank-row-info">
+                  <strong>${esc(b.name)}</strong>
+                  ${perOwner.length ? perOwner.map(p => `
+                    <small class="${p.exceeded > 0 ? 'negative' : 'positive'}">
+                      ${esc(p.personName)} · ${mask(formatMoney(p.totalRub, 'RUB'))} / ${formatMoney(ASV_INSURANCE_LIMIT, 'RUB')} ·
+                      ${p.exceeded > 0 ? `Превышение: +${mask(formatMoney(p.exceeded, 'RUB'))}` : `Свободно: ${mask(formatMoney(p.remaining, 'RUB'))}`}
+                    </small>
+                    <div class="progress" style="height:4px;margin-top:4px;max-width:200px">
+                      <span style="width:${p.pct}%;background:${asvColor(p.exceeded, p.pct)}"></span>
+                    </div>
+                  `).join('') : `<small class="muted">Нет активных вкладов в ₽</small>`}
                 </div>
               </div>
-            `;
-          }).join('')}
+              <div class="bank-row-right">
+                <div class="bank-row-money">
+                  <b>${mask(formatMoney(totalRub, 'RUB'))}</b>
+                  <span class="small muted">${allCount} ${pluralRu(allCount, 'счёт', 'счёта', 'счетов')}</span>
+                </div>
+                ${renderRowActionsHTML([
+                  { label: 'Изменить', icon: '✎', title: 'Изменить банк', attrs: `data-edit-bank="${b.id}"` },
+                  { label: 'Удалить', icon: '✕', cls: 'danger', title: 'Удалить банк', attrs: `data-delete-bank="${b.id}"` }
+                ])}
+              </div>
+            </div>
+          `).join('')}
         </div>
       ` : `
         <div class="bank-cards-grid">
-          ${items.map(({ bank: b, allCount, totalRub, perOwner }) => {
-            const color = b.color || '#2563eb';
-            const initial = (b.name || 'Б').trim().slice(0, 1).toUpperCase();
-
-            return `
-              <article class="bank-card" data-open-bank="${b.id}" style="--bank-accent:${esc(color)};min-width:0;display:flex;flex-direction:column;cursor:pointer">
-                <div class="bank-card-top" style="gap:10px;min-width:0">
-                  <div class="bank-avatar" style="background:${esc(color)};flex:none">${esc(initial)}</div>
-                  <div class="bank-card-info" style="min-width:0;flex:1">
-                    <strong style="word-break:break-word">${esc(b.name)}</strong>
-                    <small style="display:block;word-break:break-word">${allCount} ${allCount === 1 ? 'счёт' : allCount < 5 ? 'счёта' : 'счетов'}${b.comment ? ` · ${esc(b.comment)}` : ''}</small>
+          ${items.map(({ bank: b, allCount, totalRub, perOwner }) => `
+            <article class="bank-card" data-open-bank="${b.id}" style="--bank-accent:${esc(b.color || '#2563eb')}">
+              <div class="bank-card-top">
+                ${avatarHTML(b.name, b.color)}
+                <div class="bank-card-info">
+                  <strong>${esc(b.name)}</strong>
+                  <small>${allCount} ${pluralRu(allCount, 'счёт', 'счёта', 'счетов')}${b.comment ? ` · ${esc(b.comment)}` : ''}</small>
+                </div>
+                ${b.url ? `<a class="link-pill" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer" title="${esc(b.url)}">Сайт ↗</a>` : ''}
+              </div>
+              <div class="bank-card-asv">
+                <div class="row-between">
+                  <span class="muted small">Размещено в ₽</span>
+                  <b style="font-size:16px">${mask(formatMoney(totalRub, 'RUB'))}</b>
+                </div>
+                ${perOwner.length ? `
+                  <div style="display:grid;gap:8px;margin-top:8px">
+                    ${perOwner.map(p => `
+                      <div>
+                        <div class="row-between small" style="margin-bottom:4px">
+                          <b>${esc(p.personName)}</b>
+                          <span>${mask(formatMoney(p.totalRub, 'RUB'))} / ${formatMoney(ASV_INSURANCE_LIMIT, 'RUB')}</span>
+                        </div>
+                        <div class="progress" style="height:6px;margin-bottom:4px">
+                          <span style="width:${p.pct}%;background:${asvColor(p.exceeded, p.pct)}"></span>
+                        </div>
+                        <div class="row-between small" style="margin-bottom:0">
+                          <span class="muted">${p.accountsCount} ${pluralRu(p.accountsCount, 'вклад', 'вклада', 'вкладов')}</span>
+                          <span class="${p.exceeded > 0 ? 'negative' : 'positive'}">
+                            ${p.exceeded > 0 ? `Превышение: +${mask(formatMoney(p.exceeded, 'RUB'))}` : `Свободно: ${mask(formatMoney(p.remaining, 'RUB'))}`}
+                          </span>
+                        </div>
+                      </div>
+                    `).join('')}
                   </div>
-                  ${b.url ? `<a class="link-pill" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer" title="${esc(b.url)}" style="flex:none">Сайт ↗</a>` : ''}
-                </div>
-
-                <div class="bank-card-asv">
-                  <div class="row-between" style="gap:8px;flex-wrap:wrap">
-                    <span class="muted small">Размещено в ₽</span>
-                    <b style="font-size:16px">${mask(formatMoney(totalRub, 'RUB'))}</b>
-                  </div>
-                  ${perOwner.length ? `
-                    <div style="display:grid;gap:8px;margin-top:8px">
-                      ${perOwner.map(p => {
-                        const col = p.exceeded > 0 ? 'var(--red)' : p.pct > 85 ? 'var(--yellow)' : 'var(--green)';
-                        return `
-                          <div>
-                            <div class="row-between small" style="margin-bottom:4px;gap:6px;flex-wrap:wrap">
-                              <b>${esc(p.personName)}</b>
-                              <span>${mask(formatMoney(p.totalRub, 'RUB'))} / ${formatMoney(ASV_INSURANCE_LIMIT, 'RUB')}</span>
-                            </div>
-                            <div class="progress" style="height:6px;margin-bottom:4px">
-                              <span style="width:${p.pct}%;background:${col}"></span>
-                            </div>
-                            <div class="row-between small" style="margin-bottom:0;gap:6px;flex-wrap:wrap">
-                              <span class="muted">${p.accountsCount} ${p.accountsCount === 1 ? 'вклад' : p.accountsCount < 5 ? 'вклада' : 'вкладов'}</span>
-                              <span class="${p.exceeded > 0 ? 'negative' : 'positive'}">
-                                ${p.exceeded > 0
-                                  ? `Превышение: +${mask(formatMoney(p.exceeded, 'RUB'))}`
-                                  : `Свободно: ${mask(formatMoney(p.remaining, 'RUB'))}`}
-                              </span>
-                            </div>
-                          </div>
-                        `;
-                      }).join('')}
-                    </div>
-                  ` : `<div class="muted small" style="margin-top:8px">Нет активных вкладов в ₽</div>`}
-                </div>
-
-                <div style="margin-top:auto">
-                  ${renderCardActionsHTML([
-                    { label: 'Изменить', attrs: `data-edit-bank="${b.id}"` },
-                    { label: 'Удалить', cls: 'danger', attrs: `data-delete-bank="${b.id}"` }
-                  ])}
-                </div>
-              </article>
-            `;
-          }).join('')}
+                ` : `<div class="muted small" style="margin-top:8px">Нет активных вкладов в ₽</div>`}
+              </div>
+              <div class="acc-card-footer-btn">
+                ${renderCardActionsHTML([
+                  { label: 'Изменить', attrs: `data-edit-bank="${b.id}"` },
+                  { label: 'Удалить', cls: 'danger', attrs: `data-delete-bank="${b.id}"` }
+                ])}
+              </div>
+            </article>
+          `).join('')}
         </div>
       `) : `
         <div class="empty">
@@ -972,72 +960,35 @@ export function banksView(ctx) {
 
 export function historyView(ctx) {
   const {
-    data,
-    hideBalances,
-    historySearchTerm = '',
-    historyFilterType = 'all',
-    historySortBy = 'dateDesc',
-    historyLimit = HISTORY_PAGE_SIZE,
-    viewMode = 'cards'
+    data, hideBalances, historySearchTerm = '', historyFilterType = 'all',
+    historySortBy = 'dateDesc', historyLimit = HISTORY_PAGE_SIZE, viewMode = 'cards'
   } = ctx;
   const mask = str => (hideBalances ? '••••••' : str);
-  const labels = {
-    create: 'Создание',
-    deposit: 'Пополнение',
-    withdraw: 'Снятие',
-    rate: 'Изменение ставки',
-    adjustment: 'Корректировка суммы',
-    close: 'Закрытие',
-    interest: 'Начисление процентов',
-    edit: 'Изменение данных'
-  };
-
   const accountsById = new Map((data.accounts || []).map(a => [a.id, a]));
   const rawHistory = data.history || [];
   const hasQuery = Boolean(normalizeSearch(historySearchTerm));
 
-  const enriched = rawHistory.map(h => {
-    const acc = accountsById.get(h.accountId) || h.snapshot || {};
-    const accName = acc.name || 'Счёт удалён';
-    const currency = acc.currency || data.settings.currency || 'RUB';
-    const isRate = h.type === 'rate';
-
-    let valueText = '';
-    let numVal = Number(h.amountAfter ?? h.amountBefore ?? 0);
-    if (isRate && h.amountAfter !== undefined) {
-      valueText = `${Number(h.amountAfter).toFixed(2)}%`;
-      numVal = Number(h.amountAfter || 0);
-    } else if (h.amountAfter !== undefined) {
-      valueText = mask(formatMoney(h.amountAfter, currency));
-    }
-
-    return {
-      h,
-      accName,
-      currency,
-      isRate,
-      valueText,
-      numVal,
-      label: labels[h.type] || h.type
-    };
-  });
-
-  const filtered = enriched.filter(({ h, accName, currency, valueText, label }) => {
-    if (historyFilterType !== 'all' && h.type !== historyFilterType) return false;
-    if (hasQuery) {
-      const parts = [
-        label,
-        h.type,
-        accName,
-        h.comment,
-        valueText,
+  const filtered = rawHistory
+    .map(h => {
+      const acc = accountsById.get(h.accountId) || h.snapshot || {};
+      const accName = acc.name || 'Счёт удалён';
+      const currency = acc.currency || data.settings.currency || 'RUB';
+      const isRate = h.type === 'rate';
+      const rawVal = h.amountAfter ?? h.amountBefore ?? 0;
+      const valueText = h.amountAfter === undefined
+        ? ''
+        : (isRate ? `${Number(h.amountAfter).toFixed(2)}%` : mask(formatMoney(h.amountAfter, currency)));
+      return { h, accName, currency, isRate, valueText, numVal: Number(rawVal) || 0, label: HISTORY_LABELS[h.type] || h.type };
+    })
+    .filter(({ h, accName, currency, valueText, label }) => {
+      if (historyFilterType !== 'all' && h.type !== historyFilterType) return false;
+      if (!hasQuery) return true;
+      return matchesAnyInfo([
+        label, h.type, accName, h.comment, valueText,
         h.amountAfter !== undefined && !h.isRate ? moneySearchTokens(h.amountAfter, currency) : '',
         dateSearchTokens(h.date)
-      ];
-      if (!matchesAnyInfo(parts, historySearchTerm)) return false;
-    }
-    return true;
-  });
+      ], historySearchTerm);
+    });
 
   if (historySortBy === 'dateAsc') {
     filtered.sort((a, b) => String(a.h.date || '').localeCompare(String(b.h.date || '')) || String(a.h.createdAt || '').localeCompare(String(b.h.createdAt || '')));
@@ -1056,7 +1007,7 @@ export function historyView(ctx) {
       <div class="section-head">
         <div>
           <h2>Журнал операций</h2>
-          <p>Показано ${shown.length} из ${filtered.length} ${filtered.length === 1 ? 'записи' : 'записей'} · нажмите на запись для просмотра</p>
+          <p>Показано ${shown.length} из ${filtered.length} ${pluralRu(filtered.length, 'записи', 'записей', 'записей')} · нажмите на запись для просмотра</p>
         </div>
         <button data-action="export-csv">Экспорт CSV</button>
       </div>
@@ -1066,7 +1017,7 @@ export function historyView(ctx) {
           <input id="history-search" placeholder="Поиск по всей истории: счёт, операция, сумма, дата…" value="${esc(historySearchTerm)}">
           <select id="history-type-filter">
             <option value="all" ${historyFilterType === 'all' ? 'selected' : ''}>Все операции</option>
-            ${Object.entries(labels).map(([k, v]) => `<option value="${k}" ${historyFilterType === k ? 'selected' : ''}>${v}</option>`).join('')}
+            ${Object.entries(HISTORY_LABELS).map(([k, v]) => `<option value="${k}" ${historyFilterType === k ? 'selected' : ''}>${v}</option>`).join('')}
           </select>
           <select id="history-sort">
             <option value="dateDesc" ${historySortBy === 'dateDesc' ? 'selected' : ''}>Сначала новые</option>
@@ -1080,20 +1031,16 @@ export function historyView(ctx) {
       ${shown.length ? (viewMode === 'list' ? `
         <div class="acc-rows-list">
           ${shown.map(({ h, accName, valueText, label }) => `
-            <div class="acc-row" data-history-item="${esc(h.id)}" style="--bank-accent:var(--accent);min-width:0;flex-wrap:wrap;gap:10px;cursor:pointer">
-              <div class="acc-row-main" style="min-width:0;flex:1 1 220px">
-                <span class="color-dot" style="background:var(--accent);flex:none"></span>
-                <div class="acc-row-info" style="min-width:0">
-                  <div class="acc-row-title-line">
-                    <strong style="word-break:break-word">${esc(label)} · ${esc(accName)}</strong>
-                  </div>
-                  <small style="display:block;word-break:break-word">${formatDate(h.date)}${h.comment ? ` · ${esc(h.comment)}` : ''}</small>
+            <div class="acc-row" data-history-item="${esc(h.id)}" style="--bank-accent:var(--accent)">
+              <div class="acc-row-main">
+                <span class="color-dot" style="background:var(--accent)"></span>
+                <div class="acc-row-info">
+                  <div class="acc-row-title-line"><strong>${esc(label)} · ${esc(accName)}</strong></div>
+                  <small>${formatDate(h.date)}${h.comment ? ` · ${esc(h.comment)}` : ''}</small>
                 </div>
               </div>
-              <div class="acc-row-right" style="gap:10px;flex-wrap:wrap;justify-content:flex-end">
-                <div class="acc-row-money" style="text-align:right">
-                  <b>${valueText || '—'}</b>
-                </div>
+              <div class="acc-row-right">
+                <div class="acc-row-money"><b>${valueText || '—'}</b></div>
               </div>
             </div>
           `).join('')}
@@ -1101,20 +1048,18 @@ export function historyView(ctx) {
       ` : `
         <div class="acc-cards-grid">
           ${shown.map(({ h, accName, valueText, label }) => `
-            <article class="acc-card" data-history-item="${esc(h.id)}" style="--bank-accent:var(--accent);min-width:0;display:flex;flex-direction:column;cursor:pointer">
+            <article class="acc-card" data-history-item="${esc(h.id)}" style="--bank-accent:var(--accent)">
               <div class="acc-card-stripe"></div>
-              <div class="acc-card-head" style="gap:8px;min-width:0">
-                <div class="acc-card-bank" style="min-width:0">
-                  <span class="color-dot" style="background:var(--accent);flex:none"></span>
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(label)}</span>
+              <div class="acc-card-head">
+                <div class="acc-card-bank">
+                  <span class="color-dot" style="background:var(--accent)"></span>
+                  <span>${esc(label)}</span>
                 </div>
-                <span class="pill" style="flex:none">${formatDate(h.date)}</span>
+                <span class="pill">${formatDate(h.date)}</span>
               </div>
-              <div class="acc-card-title" style="word-break:break-word">${esc(accName)}</div>
-              <div class="acc-card-money">
-                <div class="acc-card-sum">${valueText || '—'}</div>
-              </div>
-              ${h.comment ? `<div class="acc-card-term" style="word-break:break-word">${esc(h.comment)}</div>` : ''}
+              <div class="acc-card-title">${esc(accName)}</div>
+              <div class="acc-card-money"><div class="acc-card-sum">${valueText || '—'}</div></div>
+              ${h.comment ? `<div class="acc-card-term">${esc(h.comment)}</div>` : ''}
             </article>
           `).join('')}
         </div>
@@ -1128,7 +1073,7 @@ export function historyView(ctx) {
 
       ${remaining > 0 ? `
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">
-          <span class="muted small">Осталось ещё ${remaining} ${remaining === 1 ? 'запись' : remaining < 5 ? 'записи' : 'записей'}</span>
+          <span class="muted small">Осталось ещё ${remaining} ${pluralRu(remaining, 'запись', 'записи', 'записей')}</span>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button type="button" class="primary" data-action="history-load-more">Показать ещё ${Math.min(HISTORY_PAGE_SIZE, remaining)}</button>
             <button type="button" data-action="history-show-all">Показать все</button>
@@ -1141,17 +1086,9 @@ export function historyView(ctx) {
 
 export function calendarView(ctx) {
   const {
-    data,
-    calMonth,
-    calSelectedDate,
-    calSearchTerm = '',
-    calFilterType = 'all',
-    calFilterBank = 'all',
-    calSortBy = 'dateAsc',
-    viewMode = 'cards',
-    bankName,
-    accountCalc,
-    collectAllCalendarEvents
+    data, calMonth, calSelectedDate, calSearchTerm = '', calFilterType = 'all',
+    calFilterBank = 'all', calSortBy = 'dateAsc', viewMode = 'cards',
+    bankName, accountCalc, collectAllCalendarEvents
   } = ctx;
 
   const allEvents = collectAllCalendarEvents();
@@ -1163,25 +1100,16 @@ export function calendarView(ctx) {
       if (calFilterBank === 'none' && ev.bankId) return false;
       if (calFilterBank !== 'none' && ev.bankId !== calFilterBank) return false;
     }
-    if (calSearchTerm) {
-      const parts = [
-        ev.title,
-        ev.accountName,
-        ev.bankName,
-        ev.typeLabel,
-        ev.amountText,
-        dateSearchTokens(ev.date),
-        ...(ev.account ? accountSearchParts(ev.account, data, bankName, accountCalc) : [])
-      ];
-      if (!matchesAnyInfo(parts, calSearchTerm)) return false;
-    }
-    return true;
+    if (!calSearchTerm) return true;
+    return matchesAnyInfo([
+      ev.title, ev.accountName, ev.bankName, ev.typeLabel, ev.amountText, dateSearchTokens(ev.date),
+      ...(ev.account ? accountSearchParts(ev.account, data, bankName, accountCalc) : [])
+    ], calSearchTerm);
   });
 
   const [yearStr, monthStr] = calMonth.split('-');
   const year = Number(yearStr);
   const monthIdx = Number(monthStr) - 1;
-
   const firstDay = new Date(year, monthIdx, 1);
   const daysInMonth = new Date(year, monthIdx + 1, 0).getDate();
   const prevMonthDays = new Date(year, monthIdx, 0).getDate();
@@ -1198,36 +1126,21 @@ export function calendarView(ctx) {
   }
 
   const cells = [];
-  for (let i = startOffset - 1; i >= 0; i--) {
-    cells.push({ day: prevMonthDays - i, date: null, muted: true });
-  }
+  for (let i = startOffset - 1; i >= 0; i--) cells.push({ day: prevMonthDays - i, date: null, muted: true });
   for (let d = 1; d <= daysInMonth; d++) {
-    const iso = `${year}-${String(monthIdx + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    cells.push({ day: d, date: iso, muted: false });
+    cells.push({ day: d, date: `${year}-${String(monthIdx + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`, muted: false });
   }
-  while (cells.length % 7 !== 0) {
-    cells.push({ day: cells.length - (startOffset + daysInMonth) + 1, date: null, muted: true });
-  }
+  while (cells.length % 7 !== 0) cells.push({ day: cells.length - (startOffset + daysInMonth) + 1, date: null, muted: true });
 
   const hasSelectedDayInMonth = calSelectedDate && calSelectedDate.startsWith(calMonth);
   const monthEvents = filteredEvents.filter(ev => ev.date.startsWith(calMonth));
-  const rawList = hasSelectedDayInMonth
-    ? (eventsByDate.get(calSelectedDate) || [])
-    : monthEvents;
+  const rawList = hasSelectedDayInMonth ? (eventsByDate.get(calSelectedDate) || []) : monthEvents;
 
   const listToShow = [...rawList].sort((a, b) => {
-    if (calSortBy === 'balanceDesc') {
-      return b.principalBalance - a.principalBalance || a.date.localeCompare(b.date);
-    }
-    if (calSortBy === 'rateDesc') {
-      return b.rate - a.rate || a.date.localeCompare(b.date);
-    }
+    if (calSortBy === 'balanceDesc') return b.principalBalance - a.principalBalance || a.date.localeCompare(b.date);
+    if (calSortBy === 'rateDesc') return b.rate - a.rate || a.date.localeCompare(b.date);
     return a.date.localeCompare(b.date) || b.principalBalance - a.principalBalance;
   });
-
-  const listHeading = hasSelectedDayInMonth
-    ? `События на ${formatDate(calSelectedDate)}`
-    : `Вклады и события за ${monthTitle.toLowerCase()}`;
 
   const usedBankIds = new Set(allEvents.map(ev => ev.bankId).filter(Boolean));
   const hasNoBankEvents = allEvents.some(ev => !ev.bankId);
@@ -1240,9 +1153,7 @@ export function calendarView(ctx) {
           <h2>График выплат и сроков</h2>
           <p>Сначала показаны все вклады за выбранный месяц · нажмите на день для отбора</p>
         </div>
-        ${allEvents.length ? `
-          <button type="button" class="primary" data-action="export-ics-all">Экспорт всех (.ics)</button>
-        ` : ''}
+        ${allEvents.length ? `<button type="button" class="primary" data-action="export-ics-all">Экспорт всех (.ics)</button>` : ''}
       </div>
 
       <div class="cal-nav">
@@ -1262,16 +1173,16 @@ export function calendarView(ctx) {
         ${cells.map(c => {
           if (c.muted) return `<div class="cal-cell muted-day"><span>${c.day}</span></div>`;
           const dayEvs = eventsByDate.get(c.date) || [];
-          const isToday = c.date === nowStr;
-          const isSelected = hasSelectedDayInMonth && c.date === calSelectedDate;
+          const cls = [
+            'cal-cell',
+            c.date === nowStr ? 'today' : '',
+            hasSelectedDayInMonth && c.date === calSelectedDate ? 'selected' : '',
+            dayEvs.length ? 'has-events' : ''
+          ].filter(Boolean).join(' ');
           return `
-            <button type="button" class="cal-cell ${isToday ? 'today' : ''} ${isSelected ? 'selected' : ''} ${dayEvs.length ? 'has-events' : ''}" data-cal-date="${c.date}">
+            <button type="button" class="${cls}" data-cal-date="${c.date}">
               <span class="cal-day-num">${c.day}</span>
-              ${dayEvs.length ? `
-                <span class="cal-dots">
-                  ${dayEvs.slice(0, 3).map(ev => `<i class="cal-dot ${ev.type === 'end_date' ? 'end' : 'int'}"></i>`).join('')}
-                </span>
-              ` : ''}
+              ${dayEvs.length ? `<span class="cal-dots">${dayEvs.slice(0, 3).map(ev => `<i class="cal-dot ${ev.type === 'end_date' ? 'end' : 'int'}"></i>`).join('')}</span>` : ''}
             </button>
           `;
         }).join('')}
@@ -1286,12 +1197,10 @@ export function calendarView(ctx) {
     <div class="card">
       <div class="section-head">
         <div>
-          <h2>${esc(listHeading)}</h2>
-          <p>${listToShow.length ? `${listToShow.length} ${listToShow.length === 1 ? 'событие' : listToShow.length < 5 ? 'события' : 'событий'}` : 'Нет подходящих событий'}</p>
+          <h2>${esc(hasSelectedDayInMonth ? `События на ${formatDate(calSelectedDate)}` : `Вклады и события за ${monthTitle.toLowerCase()}`)}</h2>
+          <p>${listToShow.length ? `${listToShow.length} ${pluralRu(listToShow.length, 'событие', 'события', 'событий')}` : 'Нет подходящих событий'}</p>
         </div>
-        ${hasSelectedDayInMonth ? `
-          <button type="button" class="ghost" data-cal-nav="all-month">Показать весь месяц (${monthEvents.length})</button>
-        ` : ''}
+        ${hasSelectedDayInMonth ? `<button type="button" class="ghost" data-cal-nav="all-month">Показать весь месяц (${monthEvents.length})</button>` : ''}
       </div>
 
       ${allEvents.length ? `
@@ -1316,15 +1225,10 @@ export function calendarView(ctx) {
         </div>
       ` : ''}
 
-      ${listToShow.length ? (viewMode === 'list' ? `
-        <div class="acc-rows-list">
-          ${listToShow.map(ev => accountRowItem(ev.account, ctx, ev, { showActions: false })).join('')}
-        </div>
-      ` : `
-        <div class="acc-cards-grid">
-          ${listToShow.map(ev => accountCardItem(ev.account, ctx, ev, { showActions: false })).join('')}
-        </div>
-      `) : `
+      ${listToShow.length ? (viewMode === 'list'
+        ? `<div class="acc-rows-list">${listToShow.map(ev => accountRowItem(ev.account, ctx, ev, { showActions: false })).join('')}</div>`
+        : `<div class="acc-cards-grid">${listToShow.map(ev => accountCardItem(ev.account, ctx, ev, { showActions: false })).join('')}</div>`
+      ) : `
         <div class="empty">
           <div class="emoji">◷</div>
           <strong>Событий нет</strong>
@@ -1388,7 +1292,7 @@ export function settingsView(ctx) {
           </select>
         </label>
         <label>Валюта по умолчанию
-          <select id="currency-select">${['RUB', 'USD', 'EUR', 'GBP', 'CHF', 'CNY'].map(c => `<option ${s.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
+          <select id="currency-select">${CURRENCIES.map(c => `<option ${s.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
         </label>
         <label>Свой налоговый лимит, ₽ (0 — авто по ЦБ: ${autoLimitRub.toLocaleString('ru-RU')} ₽)
           <input id="tax-limit" type="number" min="0" step="1" value="${customRub}">
@@ -1403,14 +1307,7 @@ export function settingsView(ctx) {
         <div class="wide">
           <label>Напоминать о событиях календаря (в ${esc(alarmTime)} по МСК)</label>
           <div class="alarm-chips" id="alarm-chips">
-            ${[
-              [0, 'День в день'],
-              [1, 'За 1 день'],
-              [3, 'За 3 дня'],
-              [7, 'За 7 дней'],
-              [14, 'За 14 дней'],
-              [30, 'За 30 дней']
-            ].map(([d, label]) => {
+            ${ALARM_OPTIONS.map(([d, label]) => {
               const active = (s.calendar?.alarmDays || [14, 7, 1]).includes(d);
               return `<button type="button" class="alarm-chip ${active ? 'active' : ''}" data-alarm-day="${d}">${label}</button>`;
             }).join('')}
@@ -1475,13 +1372,8 @@ export function settingsView(ctx) {
 
 export function peopleView(ctx) {
   const {
-    data,
-    hideBalances,
-    activeTaxLimit,
-    peopleSearchTerm = '',
-    peopleFilterStatus = 'all',
-    peopleSortBy = 'balanceDesc',
-    viewMode = 'cards'
+    data, hideBalances, activeTaxLimit, peopleSearchTerm = '',
+    peopleFilterStatus = 'all', peopleSortBy = 'balanceDesc', viewMode = 'cards'
   } = ctx;
   const mask = str => (hideBalances ? '••••••' : str);
   const owners = data.owners || [];
@@ -1498,65 +1390,50 @@ export function peopleView(ctx) {
     else activeByOwner.set(oId, [a]);
   }
 
-  const enriched = owners.map(person => {
-    const accs = activeByOwner.get(person.id) || [];
-    let totalRub = 0;
-    let profitRub = 0;
-    const bankRubMap = new Map();
+  const filtered = owners
+    .map(person => {
+      const accs = activeByOwner.get(person.id) || [];
+      let totalRub = 0;
+      let profitRub = 0;
+      const bankRubMap = new Map();
 
-    for (const a of accs) {
-      if (a.currency !== 'RUB') continue;
-      const c = ctx.accountCalc(a);
-      totalRub += c.principalBalance;
-      profitRub += c.netProfit;
-      const bId = a.bankId || 'none';
-      bankRubMap.set(bId, (bankRubMap.get(bId) || 0) + c.principalBalance);
-    }
-
-    let hasExceeded = false;
-    for (const sum of bankRubMap.values()) {
-      if (sum > ASV_INSURANCE_LIMIT) {
-        hasExceeded = true;
-        break;
+      for (const a of accs) {
+        if (a.currency !== 'RUB') continue;
+        const c = ctx.accountCalc(a);
+        totalRub += c.principalBalance;
+        profitRub += c.netProfit;
+        const bId = a.bankId || 'none';
+        bankRubMap.set(bId, (bankRubMap.get(bId) || 0) + c.principalBalance);
       }
-    }
 
-    return { person, accs, totalRub, profitRub, hasExceeded };
-  });
-
-  const filtered = enriched.filter(({ person, accs, totalRub, hasExceeded }) => {
-    if (peopleFilterStatus === 'withAccounts' && !accs.length) return false;
-    if (peopleFilterStatus === 'noAccounts' && accs.length > 0) return false;
-    if (peopleFilterStatus === 'exceeded' && !hasExceeded) return false;
-
-    if (peopleSearchTerm) {
-      const parts = [
-        person.name,
-        person.comment,
-        moneySearchTokens(totalRub, 'RUB'),
+      const hasExceeded = [...bankRubMap.values()].some(sum => sum > ASV_INSURANCE_LIMIT);
+      return { person, accs, totalRub, profitRub, hasExceeded };
+    })
+    .filter(({ person, accs, totalRub, hasExceeded }) => {
+      if (peopleFilterStatus === 'withAccounts' && !accs.length) return false;
+      if (peopleFilterStatus === 'noAccounts' && accs.length > 0) return false;
+      if (peopleFilterStatus === 'exceeded' && !hasExceeded) return false;
+      if (!peopleSearchTerm) return true;
+      return matchesAnyInfo([
+        person.name, person.comment, moneySearchTokens(totalRub, 'RUB'),
         ...accs.flatMap(a => accountSearchParts(a, data, ctx.bankName, ctx.accountCalc))
-      ];
-      if (!matchesAnyInfo(parts, peopleSearchTerm)) return false;
-    }
-    return true;
-  });
+      ], peopleSearchTerm);
+    });
 
-  if (peopleSortBy === 'balanceAsc') {
-    filtered.sort((a, b) => a.totalRub - b.totalRub || a.person.name.localeCompare(b.person.name, 'ru'));
-  } else if (peopleSortBy === 'accountsDesc') {
-    filtered.sort((a, b) => b.accs.length - a.accs.length || b.totalRub - a.totalRub);
-  } else if (peopleSortBy === 'name') {
-    filtered.sort((a, b) => a.person.name.localeCompare(b.person.name, 'ru'));
-  } else {
-    filtered.sort((a, b) => b.totalRub - a.totalRub || a.person.name.localeCompare(b.person.name, 'ru'));
-  }
+  const sorters = {
+    balanceAsc: (a, b) => a.totalRub - b.totalRub || a.person.name.localeCompare(b.person.name, 'ru'),
+    accountsDesc: (a, b) => b.accs.length - a.accs.length || b.totalRub - a.totalRub,
+    name: (a, b) => a.person.name.localeCompare(b.person.name, 'ru'),
+    balanceDesc: (a, b) => b.totalRub - a.totalRub || a.person.name.localeCompare(b.person.name, 'ru')
+  };
+  filtered.sort(sorters[peopleSortBy] || sorters.balanceDesc);
 
   return `
     <div class="card">
       <div class="section-head">
         <div>
           <h2>Люди</h2>
-          <p>${filtered.length} ${filtered.length === 1 ? 'человек' : filtered.length < 5 ? 'человека' : 'человек'} · владельцы счетов, суммы и лимиты АСВ (1,4 млн ₽)</p>
+          <p>${filtered.length} ${pluralRu(filtered.length, 'человек', 'человека', 'человек')} · владельцы счетов, суммы и лимиты АСВ (1,4 млн ₽)</p>
         </div>
         <button type="button" class="primary" data-action="add-person">＋ Добавить</button>
       </div>
@@ -1582,75 +1459,58 @@ export function peopleView(ctx) {
 
       ${filtered.length ? (viewMode === 'list' ? `
         <div class="bank-rows-list">
-          ${filtered.map(({ person, accs, totalRub, profitRub, hasExceeded }) => {
-            const color = person.color || '#2563eb';
-            const initial = (person.name || 'Ч').trim().slice(0, 1).toUpperCase();
-
-            return `
-              <div class="bank-row" data-open-person="${person.id}" style="--bank-accent:${esc(color)};min-width:0;flex-wrap:wrap;gap:10px;cursor:pointer">
-                <div class="bank-row-main" style="min-width:0;flex:1 1 220px">
-                  <div class="bank-avatar bank-avatar-sm" style="background:${esc(color)};flex:none">${esc(initial)}</div>
-                  <div class="bank-row-info" style="min-width:0">
-                    <strong style="word-break:break-word">${esc(person.name)}</strong>
-                    <small class="muted" style="display:block;word-break:break-word">
-                      ${accs.length} ${accs.length === 1 ? 'активный счёт' : accs.length < 5 ? 'активных счёта' : 'активных счетов'}${person.comment ? ` · ${esc(person.comment)}` : ''}
-                    </small>
-                    <small class="${hasExceeded ? 'negative' : 'positive'}" style="display:block;word-break:break-word">
-                      Прибыль к сроку: +${mask(formatMoney(profitRub, 'RUB'))}${hasExceeded ? ' · Есть превышение лимита АСВ' : ''}
-                    </small>
-                  </div>
-                </div>
-
-                <div class="bank-row-right" style="gap:10px;flex-wrap:wrap;justify-content:flex-end">
-                  <div class="bank-row-money" style="text-align:right">
-                    <b>${mask(formatMoney(totalRub, 'RUB'))}</b>
-                  </div>
-                  ${renderRowActionsHTML([
-                    { label: 'Изменить', icon: '✎', title: 'Изменить человека', attrs: `data-edit-person="${person.id}"` },
-                    ...(canDelete ? [{ label: 'Удалить', icon: '✕', cls: 'danger', title: 'Удалить человека', attrs: `data-delete-person="${person.id}"` }] : [])
-                  ])}
+          ${filtered.map(({ person, accs, totalRub, profitRub, hasExceeded }) => `
+            <div class="bank-row" data-open-person="${person.id}" style="--bank-accent:${esc(person.color || '#2563eb')}">
+              <div class="bank-row-main">
+                ${avatarHTML(person.name, person.color, 'bank-avatar-sm')}
+                <div class="bank-row-info">
+                  <strong>${esc(person.name)}</strong>
+                  <small class="muted">${accs.length} ${pluralRu(accs.length, 'активный счёт', 'активных счёта', 'активных счетов')}${person.comment ? ` · ${esc(person.comment)}` : ''}</small>
+                  <small class="${hasExceeded ? 'negative' : 'positive'}">
+                    Прибыль к сроку: +${mask(formatMoney(profitRub, 'RUB'))}${hasExceeded ? ' · Есть превышение лимита АСВ' : ''}
+                  </small>
                 </div>
               </div>
-            `;
-          }).join('')}
+              <div class="bank-row-right">
+                <div class="bank-row-money"><b>${mask(formatMoney(totalRub, 'RUB'))}</b></div>
+                ${renderRowActionsHTML([
+                  { label: 'Изменить', icon: '✎', title: 'Изменить человека', attrs: `data-edit-person="${person.id}"` },
+                  ...(canDelete ? [{ label: 'Удалить', icon: '✕', cls: 'danger', title: 'Удалить человека', attrs: `data-delete-person="${person.id}"` }] : [])
+                ])}
+              </div>
+            </div>
+          `).join('')}
         </div>
       ` : `
         <div class="bank-cards-grid">
-          ${filtered.map(({ person, accs, totalRub, profitRub, hasExceeded }) => {
-            const color = person.color || '#2563eb';
-            const initial = (person.name || 'Ч').trim().slice(0, 1).toUpperCase();
-
-            return `
-              <article class="bank-card" data-open-person="${person.id}" style="--bank-accent:${esc(color)};min-width:0;display:flex;flex-direction:column;cursor:pointer">
-                <div class="bank-card-top" style="gap:10px;min-width:0">
-                  <div class="bank-avatar" style="background:${esc(color)};flex:none">${esc(initial)}</div>
-                  <div class="bank-card-info" style="min-width:0;flex:1">
-                    <strong style="word-break:break-word">${esc(person.name)}</strong>
-                    <small style="display:block;word-break:break-word">${accs.length} ${accs.length === 1 ? 'активный счёт' : accs.length < 5 ? 'активных счёта' : 'активных счетов'}${person.comment ? ` · ${esc(person.comment)}` : ''}</small>
-                  </div>
-                  ${hasExceeded ? `<span class="pill red" style="flex:none">АСВ > 1,4M</span>` : ''}
+          ${filtered.map(({ person, accs, totalRub, profitRub, hasExceeded }) => `
+            <article class="bank-card" data-open-person="${person.id}" style="--bank-accent:${esc(person.color || '#2563eb')}">
+              <div class="bank-card-top">
+                ${avatarHTML(person.name, person.color)}
+                <div class="bank-card-info">
+                  <strong>${esc(person.name)}</strong>
+                  <small>${accs.length} ${pluralRu(accs.length, 'активный счёт', 'активных счёта', 'активных счетов')}${person.comment ? ` · ${esc(person.comment)}` : ''}</small>
                 </div>
-
-                <div class="bank-card-asv">
-                  <div class="row-between" style="gap:8px;flex-wrap:wrap">
-                    <span class="muted small">Капитал в ₽</span>
-                    <b style="font-size:16px">${mask(formatMoney(totalRub, 'RUB'))}</b>
-                  </div>
-                  <div class="row-between small" style="margin-top:6px;margin-bottom:0;gap:8px;flex-wrap:wrap">
-                    <span class="muted">Прибыль к сроку</span>
-                    <span class="positive">+${mask(formatMoney(profitRub, 'RUB'))}</span>
-                  </div>
+                ${hasExceeded ? `<span class="pill red">АСВ > 1,4M</span>` : ''}
+              </div>
+              <div class="bank-card-asv">
+                <div class="row-between">
+                  <span class="muted small">Капитал в ₽</span>
+                  <b style="font-size:16px">${mask(formatMoney(totalRub, 'RUB'))}</b>
                 </div>
-
-                <div style="margin-top:auto">
-                  ${renderCardActionsHTML([
-                    { label: 'Изменить', attrs: `data-edit-person="${person.id}"` },
-                    ...(canDelete ? [{ label: 'Удалить', cls: 'danger', attrs: `data-delete-person="${person.id}"` }] : [])
-                  ])}
+                <div class="row-between small" style="margin-top:6px;margin-bottom:0">
+                  <span class="muted">Прибыль к сроку</span>
+                  <span class="positive">+${mask(formatMoney(profitRub, 'RUB'))}</span>
                 </div>
-              </article>
-            `;
-          }).join('')}
+              </div>
+              <div class="acc-card-footer-btn">
+                ${renderCardActionsHTML([
+                  { label: 'Изменить', attrs: `data-edit-person="${person.id}"` },
+                  ...(canDelete ? [{ label: 'Удалить', cls: 'danger', attrs: `data-delete-person="${person.id}"` }] : [])
+                ])}
+              </div>
+            </article>
+          `).join('')}
         </div>
       `) : `
         <div class="empty">
@@ -1682,9 +1542,7 @@ export function personDetailView(ctx) {
     `;
   }
 
-  const personAccs = (data.accounts || []).filter(
-    a => (a.ownerId || 'default_owner') === person.id
-  );
+  const personAccs = (data.accounts || []).filter(a => (a.ownerId || 'default_owner') === person.id);
   const activePersonAccs = personAccs.filter(a => a.status === 'active');
   const totalRub = activePersonAccs
     .filter(a => a.currency === 'RUB')
@@ -1706,29 +1564,15 @@ export function personDetailView(ctx) {
       </div>
 
       <div class="detail-grid" style="margin-bottom:16px">
-        <div class="detail-box">
-          <small>Активно в ₽</small>
-          <strong>${mask(formatMoney(totalRub, 'RUB'))}</strong>
-        </div>
-        <div class="detail-box">
-          <small>Активных счетов</small>
-          <strong>${activePersonAccs.length}</strong>
-        </div>
-        <div class="detail-box">
-          <small>Всего продуктов</small>
-          <strong>${personAccs.length}</strong>
-        </div>
+        <div class="detail-box"><small>Активно в ₽</small><strong>${mask(formatMoney(totalRub, 'RUB'))}</strong></div>
+        <div class="detail-box"><small>Активных счетов</small><strong>${activePersonAccs.length}</strong></div>
+        <div class="detail-box"><small>Всего продуктов</small><strong>${personAccs.length}</strong></div>
       </div>
 
-      ${personAccs.length ? (viewMode === 'list' ? `
-        <div class="acc-rows-list">
-          ${personAccs.map(a => accountRowItem(a, ctx)).join('')}
-        </div>
-      ` : `
-        <div class="acc-cards-grid">
-          ${personAccs.map(a => accountCardItem(a, ctx)).join('')}
-        </div>
-      `) : `
+      ${personAccs.length ? (viewMode === 'list'
+        ? `<div class="acc-rows-list">${personAccs.map(a => accountRowItem(a, ctx)).join('')}</div>`
+        : `<div class="acc-cards-grid">${personAccs.map(a => accountCardItem(a, ctx)).join('')}</div>`
+      ) : `
         <div class="empty">
           <div class="emoji">▤</div>
           <strong>У этого человека пока нет счетов</strong>
