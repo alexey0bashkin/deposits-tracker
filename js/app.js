@@ -27,7 +27,7 @@ import {
   updateAccountPassword, signOutCloud, pullCloudData, pushCloudData
 } from './core/cloud.js';
 import {
-  $, $$, uid, today, formatDate, esc, toast, TYPE_NAMES, normalizePin, blankData
+  $, $$, uid, today, esc, toast, TYPE_NAMES, normalizePin, blankData
 } from './core/utils.js';
 import {
   appLogoSVG, navItems, renderKeypadHTML, closeAllDropdowns,
