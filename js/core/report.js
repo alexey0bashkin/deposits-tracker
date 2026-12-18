@@ -106,26 +106,32 @@ function endDateSortValue(acc) {
 
 /**
  * Нормализует метрики счёта:
- * - principal: сумма, которую положили / текущее тело
- * - receivedInterest: сколько процентов уже пришло (если в calculateAccount есть paidInterest/interestPaid, берём его; иначе fallback на interestAccrued)
- * - netProfit: прибыль к сроку
- * - closingAmount: сумма после закрытия
+ * - principal: сумма положил / текущее тело
+ * - accruedToday: начислено на сегодня
+ * - receivedInterest: сколько процентов уже пришло / выплачено
+ * - netProfit: прибыль к сроку (какая сумма будет по проценту)
+ * - closingAmount: сумма будет / после закрытия
  * - dailyInterest: сколько добавляется в день
  */
 function getAccountMetrics(account, transactions) {
   const c = calculateAccount(account, transactions) || {};
   const principal = Number(c.principalBalance ?? account?.principal ?? 0) || 0;
-  const netProfit = Number(c.netProfit ?? c.projectedProfit ?? 0) || 0;
-  const interestAccrued = Number(c.interestAccrued ?? 0) || 0;
+  const netProfit = Number(c.netProfit ?? c.projectedProfit ?? c.interest ?? 0) || 0;
+  const accruedToday = Number(c.interestAccrued ?? c.accruedInterest ?? c.interest ?? 0) || 0;
 
   const receivedInterest = Number(
     c.paidInterest ??
     c.interestPaid ??
     c.receivedInterest ??
-    interestAccrued
+    accruedToday
   ) || 0;
 
-  const closingAmount = Number(c.maturityBalance ?? c.closingAmount ?? (principal + netProfit)) || 0;
+  const closingAmount = Number(
+    c.finalBalance ??
+    c.maturityBalance ??
+    c.closingAmount ??
+    (principal + netProfit)
+  ) || 0;
 
   let dailyInterest = Number(c.dailyInterest ?? c.dailyAccrual ?? NaN);
   if (!Number.isFinite(dailyInterest)) {
@@ -135,6 +141,7 @@ function getAccountMetrics(account, transactions) {
 
   return {
     principal,
+    accruedToday,
     receivedInterest,
     netProfit,
     closingAmount,
@@ -203,9 +210,11 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
 
   const activeAccounts = accounts.filter(a => a.status === 'active');
 
-  const totalsByCurrency = {};
+  const principalByCurrency = {};
   const dailyByCurrency = {};
+  const todayByCurrency = {};
   const closingByCurrency = {};
+  const profitByCurrency = {};
   const metricsByAccountId = new Map();
 
   for (const a of accounts) {
@@ -216,9 +225,11 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
   for (const a of activeAccounts) {
     const m = metricsByAccountId.get(a.id);
     const curr = a.currency || 'RUB';
-    totalsByCurrency[curr] = (totalsByCurrency[curr] || 0) + m.principal;
+    principalByCurrency[curr] = (principalByCurrency[curr] || 0) + m.principal;
     dailyByCurrency[curr] = (dailyByCurrency[curr] || 0) + m.dailyInterest;
+    todayByCurrency[curr] = (todayByCurrency[curr] || 0) + (m.principal + m.accruedToday);
     closingByCurrency[curr] = (closingByCurrency[curr] || 0) + m.closingAmount;
+    profitByCurrency[curr] = (profitByCurrency[curr] || 0) + m.netProfit;
   }
 
   const ownerName = id => owners.find(o => o.id === id)?.name || owners[0]?.name || 'Без владельца';
@@ -556,31 +567,52 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
   });
   y -= 10;
 
-  // --- КАРТОЧКИ KPI (сверху) ---
+  // --- КАРТОЧКИ KPI (5 карточек в 2 ряда) ---
   const cardGap = 8;
-  const cardWidth = (contentWidth - cardGap * 2) / 3;
   const cardHeight = 36;
-  ensureSpace(cardHeight + 10);
 
-  const kpis = [
-    { label: 'СУММА ПОЛОЖИЛ (АКТИВ.)', value: formatTotalsMap(totalsByCurrency), color: C_TEXT },
-    { label: 'ДОБАВЛЯЕТСЯ В ДЕНЬ (ИТОГО)', value: `+${formatTotalsMap(dailyByCurrency)}`, color: C_ACCENT },
-    { label: 'СУММА ПОСЛЕ ЗАКРЫТИЯ', value: formatTotalsMap(closingByCurrency), color: C_POSITIVE }
+  const topRowCards = [
+    { label: 'СУММА ПОЛОЖИЛ', value: formatTotalsMap(principalByCurrency), color: C_TEXT },
+    { label: 'ИТОГ (ПРИБЫЛЬ К СРОКУ)', value: `+${formatTotalsMap(profitByCurrency)}`, color: C_POSITIVE },
+    { label: 'В ДЕНЬ', value: `+${formatTotalsMap(dailyByCurrency)}`, color: C_ACCENT }
   ];
-
-  kpis.forEach((kpi, idx) => {
-    const kx = marginX + idx * (cardWidth + cardGap);
+  const topWidth = (contentWidth - cardGap * 2) / 3;
+  ensureSpace(cardHeight + 8);
+  topRowCards.forEach((kpi, idx) => {
+    const kx = marginX + idx * (topWidth + cardGap);
     page.drawRectangle({
       x: kx,
       y: y - cardHeight,
-      width: cardWidth,
+      width: topWidth,
       height: cardHeight,
       color: C_CARD_BG,
       borderColor: C_BORDER,
       borderWidth: 0.7
     });
-    drawText(kpi.label, kx + 8, y - 6, { size: 6.7, color: C_MUTED, maxWidth: cardWidth - 16 });
-    drawText(kpi.value, kx + 8, y - 18, { size: 9.2, color: kpi.color, maxWidth: cardWidth - 16 });
+    drawText(kpi.label, kx + 8, y - 6, { size: 6.7, color: C_MUTED, maxWidth: topWidth - 16 });
+    drawText(kpi.value, kx + 8, y - 18, { size: 9.0, color: kpi.color, maxWidth: topWidth - 16 });
+  });
+  y -= cardHeight + 8;
+
+  const bottomRowCards = [
+    { label: 'НА СЕГОДНЯ', value: formatTotalsMap(todayByCurrency), color: C_TEXT },
+    { label: 'НА КОНЕЦ (ПОСЛЕ ЗАКРЫТИЯ)', value: formatTotalsMap(closingByCurrency), color: C_POSITIVE }
+  ];
+  const bottomWidth = (contentWidth - cardGap) / 2;
+  ensureSpace(cardHeight + 10);
+  bottomRowCards.forEach((kpi, idx) => {
+    const kx = marginX + idx * (bottomWidth + cardGap);
+    page.drawRectangle({
+      x: kx,
+      y: y - cardHeight,
+      width: bottomWidth,
+      height: cardHeight,
+      color: C_CARD_BG,
+      borderColor: C_BORDER,
+      borderWidth: 0.7
+    });
+    drawText(kpi.label, kx + 8, y - 6, { size: 6.7, color: C_MUTED, maxWidth: bottomWidth - 16 });
+    drawText(kpi.value, kx + 8, y - 18, { size: 9.2, color: kpi.color, maxWidth: bottomWidth - 16 });
   });
   y -= cardHeight + 10;
 
@@ -588,26 +620,34 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
   drawSectionTitle(`1. Сводка по владельцам (${owners.length})`);
   drawTable(
     [
-      { title: 'Владелец', width: 22 },
-      { title: 'Актив. счетов', width: 12, align: 'right' },
-      { title: 'Сумма положил', width: 21, align: 'right' },
-      { title: 'После закрытия', width: 21, align: 'right', color: C_POSITIVE },
-      { title: 'Комментарий', width: 24 }
+      { title: 'Владелец', width: 18 },
+      { title: 'Актив. счетов', width: 9, align: 'right' },
+      { title: 'Сумма положил', width: 16, align: 'right' },
+      { title: 'В день', width: 12, align: 'right', color: C_ACCENT },
+      { title: 'На сегодня', width: 14, align: 'right' },
+      { title: 'Итог (после вкладов)', width: 17, align: 'right', color: C_POSITIVE },
+      { title: 'Комментарий', width: 14 }
     ],
     owners.map(o => {
       const oAccs = activeAccounts.filter(a => (a.ownerId || owners[0]?.id) === o.id);
       const sumMap = {};
+      const dailyMap = {};
+      const todayMap = {};
       const closingMap = {};
       for (const a of oAccs) {
         const m = metricsByAccountId.get(a.id);
         const curr = a.currency || 'RUB';
         sumMap[curr] = (sumMap[curr] || 0) + m.principal;
+        dailyMap[curr] = (dailyMap[curr] || 0) + m.dailyInterest;
+        todayMap[curr] = (todayMap[curr] || 0) + (m.principal + m.accruedToday);
         closingMap[curr] = (closingMap[curr] || 0) + m.closingAmount;
       }
       return [
         o.name,
         String(oAccs.length),
         formatTotalsMap(sumMap),
+        `+${formatTotalsMap(dailyMap)}`,
+        formatTotalsMap(todayMap),
         formatTotalsMap(closingMap),
         o.comment || '-'
       ];
@@ -621,6 +661,13 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
       const bAccs = activeAccounts.filter(a => a.bankId === b.id);
       const rubAccs = bAccs.filter(a => (a.currency || 'RUB') === 'RUB');
       const rubTotal = rubAccs.reduce((s, a) => s + metricsByAccountId.get(a.id).principal, 0);
+      const rubDaily = rubAccs.reduce((s, a) => s + metricsByAccountId.get(a.id).dailyInterest, 0);
+      const rubToday = rubAccs.reduce((s, a) => {
+        const m = metricsByAccountId.get(a.id);
+        return s + m.principal + m.accruedToday;
+      }, 0);
+      const rubClosing = rubAccs.reduce((s, a) => s + metricsByAccountId.get(a.id).closingAmount, 0);
+
       const ownerIds = [...new Set(rubAccs.map(a => a.ownerId || owners[0]?.id || 'default_owner'))];
       const exceededOwners = ownerIds.filter(
         oId => calculatePersonBankLimit(accounts, transactions, oId, b.id).exceeded > 0
@@ -633,29 +680,44 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
           : exceededOwners > 0
             ? `Превышен у ${exceededOwners} чел.`
             : `В лимите (свободно ${sanitizePdfText(formatMoney(free, 'RUB'))})`;
-      return { b, count: bAccs.length, rubTotal, statusText };
+      return { b, count: bAccs.length, rubTotal, rubDaily, rubToday, rubClosing, statusText };
     })
     .sort((a, b) => b.rubTotal - a.rubTotal || a.b.name.localeCompare(b.b.name, 'ru'));
 
   drawTable(
     [
-      { title: 'Банк', width: 20 },
-      { title: 'Счетов', width: 9, align: 'right' },
-      { title: 'Сумма в руб.', width: 17, align: 'right' },
+      { title: 'Банк', width: 16 },
+      { title: 'Счетов', width: 7, align: 'right' },
+      { title: 'Сумма в руб.', width: 13, align: 'right' },
+      { title: 'В день', width: 10, align: 'right', color: C_ACCENT },
+      { title: 'На сегодня / конец', width: 15, align: 'right', color: C_POSITIVE },
       {
         title: 'Статус АСВ (1,4 млн / чел.)',
-        width: 30,
+        width: 21,
         color: val => (String(val).startsWith('Превышен') ? C_NEGATIVE : C_MUTED)
       },
-      { title: 'Комментарий / ссылка', width: 24 }
+      { title: 'Комментарий / ссылка', width: 18 }
     ],
-    sortedBanks.map(({ b, count, rubTotal, statusText }) => [
-      b.name,
-      String(count),
-      sanitizePdfText(formatMoney(rubTotal, 'RUB')),
-      statusText,
-      b.comment || b.url || '-'
-    ])
+    sortedBanks.map(({ b, count, rubTotal, rubDaily, rubToday, rubClosing, statusText }) => ({
+      cells: [
+        b.name,
+        String(count),
+        sanitizePdfText(formatMoney(rubTotal, 'RUB')),
+        `+${sanitizePdfText(formatMoney(rubDaily, 'RUB'))}`,
+        sanitizePdfText(formatMoney(rubToday, 'RUB')),
+        statusText,
+        b.comment || b.url || '-'
+      ],
+      subLines: [
+        '',
+        '',
+        '',
+        '',
+        `конец: ${sanitizePdfText(formatMoney(rubClosing, 'RUB'))}`,
+        '',
+        ''
+      ]
+    }))
   );
 
   // --- 3. СЧЕТА И ВКЛАДЫ ---
@@ -672,14 +734,14 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
 
   drawTable(
     [
-      { title: 'Название / детали', width: 21 },
-      { title: 'Владелец', width: 10 },
-      { title: 'Банк', width: 11 },
+      { title: 'Название / детали', width: 18 },
+      { title: 'Владелец', width: 9 },
+      { title: 'Банк', width: 10 },
       { title: 'Сумма положил', width: 12, align: 'right' },
       { title: 'Ставка', width: 7, align: 'right' },
-      { title: 'Пришло %', width: 14, align: 'right', color: C_POSITIVE },
-      { title: 'Начало', width: 8 },
-      { title: 'Окончание', width: 8 },
+      { title: 'Сумма будет', width: 13, align: 'right', color: C_POSITIVE },
+      { title: 'Сумма по %', width: 11, align: 'right', color: C_ACCENT },
+      { title: 'Начало / конец', width: 9 },
       { title: 'Длит.', width: 5, align: 'right' },
       { title: 'Статус', width: 6, align: 'center' }
     ],
@@ -699,9 +761,9 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
           bankName(a.bankId),
           sanitizePdfText(formatMoney(m.principal, curr)),
           `${Number(a.rate || 0).toFixed(2)}%`,
-          `+${sanitizePdfText(formatMoney(m.receivedInterest, curr))}`,
+          sanitizePdfText(formatMoney(m.closingAmount, curr)),
+          `+${sanitizePdfText(formatMoney(m.netProfit, curr))}`,
           a.startDate ? formatDate(a.startDate) : '-',
-          a.endDate ? formatDate(a.endDate) : 'Бессрочно',
           calcDurationDays(a.startDate, a.endDate),
           STATUS_LABELS[a.status] || a.status
         ],
@@ -711,9 +773,9 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
           '',
           '',
           '',
-          `после закрытия: ${sanitizePdfText(formatMoney(m.closingAmount, curr))}`,
-          '',
-          '',
+          `пришло: +${sanitizePdfText(formatMoney(m.receivedInterest, curr))}`,
+          `в день: +${sanitizePdfText(formatMoney(m.dailyInterest, curr))}`,
+          a.endDate ? `до ${formatDate(a.endDate)}` : 'Бессрочно',
           '',
           ''
         ]
