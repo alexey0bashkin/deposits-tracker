@@ -41,6 +41,39 @@ import { createModalController } from './ui/modals.js';
 import { showPreloader, hidePreloader } from './ui/preloader.js';
 
 const SESSION_PIN_KEY = 'dt_session_pin';
+const PAGE_STORAGE_KEY = 'dt_active_page';
+const PERSON_STORAGE_KEY = 'dt_selected_person_id';
+const ALLOWED_PAGES = new Set(['dashboard', 'accounts', 'people', 'person', 'banks', 'history', 'calendar', 'settings']);
+
+function loadSavedPage() {
+  try {
+    const saved = localStorage.getItem(PAGE_STORAGE_KEY);
+    return ALLOWED_PAGES.has(saved) ? saved : 'dashboard';
+  } catch {
+    return 'dashboard';
+  }
+}
+
+function loadSavedPersonId() {
+  try {
+    return localStorage.getItem(PERSON_STORAGE_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function persistActiveRoute(nextPage, nextPersonId = null) {
+  try {
+    if (ALLOWED_PAGES.has(nextPage)) {
+      localStorage.setItem(PAGE_STORAGE_KEY, nextPage);
+    }
+    if (nextPage === 'person' && nextPersonId) {
+      localStorage.setItem(PERSON_STORAGE_KEY, nextPersonId);
+    } else if (nextPage !== 'person') {
+      localStorage.removeItem(PERSON_STORAGE_KEY);
+    }
+  } catch {}
+}
 
 function normalizeAlarmTime(raw) {
   const s = String(raw || '').trim();
@@ -128,8 +161,8 @@ let data = null,
   cloudUser = null,
   isRecoveryMode = false,
   isSessionUnlocked = false,
-  page = 'dashboard',
-  selectedPersonId = null,
+  page = loadSavedPage(),
+  selectedPersonId = loadSavedPersonId(),
   modalStack = [],
   searchTerm = '',
   filterType = 'all',
@@ -162,6 +195,14 @@ let data = null,
 
 let vaultWritePromise = Promise.resolve();
 let cloudSyncPromise = Promise.resolve();
+
+function setPage(nextPage, nextPersonId = undefined) {
+  page = ALLOWED_PAGES.has(nextPage) ? nextPage : 'dashboard';
+  if (nextPersonId !== undefined) {
+    selectedPersonId = nextPersonId;
+  }
+  persistActiveRoute(page, selectedPersonId);
+}
 
 function normalizeStateData(raw) {
   const base = raw || {};
@@ -675,7 +716,7 @@ function openProfileModal() {
   nameInput.addEventListener('input', syncPreview);
 
   $('#profile-pdf-btn').onclick = () => {
-  exportPDFReport(data);
+    exportPDFReport(data);
   };
 
   $$('[data-profile-color]').forEach(btn => {
@@ -1046,6 +1087,10 @@ function render() {
   data = normalizeStateData(data);
   const app = $('#app');
 
+  if (page === 'person' && (!selectedPersonId || !(data.owners || []).some(o => o.id === selectedPersonId))) {
+    setPage('people', null);
+  }
+
   const activePersonObj = (data.owners || []).find(o => o.id === selectedPersonId) || data.owners?.[0] || null;
 
   const headerMeta = {
@@ -1235,7 +1280,7 @@ function bindMobileNavSlider() {
       const targetPage = mobileNavItems[previewIdx]?.[0];
       if (targetPage && targetPage !== page) {
         modalStack = [];
-        page = targetPage;
+        setPage(targetPage);
         render();
       } else {
         const currentIdx = Math.max(0, mobileNavItems.findIndex(([id]) => id === navPageForActive));
@@ -1254,7 +1299,7 @@ function wire() {
   });
   $$('[data-page]').forEach(b => (b.onclick = () => {
     modalStack = [];
-    page = b.dataset.page;
+    setPage(b.dataset.page);
     render();
   }));
   $$('[data-action]').forEach(b => (b.onclick = e => {
@@ -1271,9 +1316,8 @@ function wire() {
   }));
   $$('[data-open-person]').forEach(el => (el.onclick = e => {
     if (e.target.closest('button, a')) return;
-    selectedPersonId = el.dataset.openPerson;
     modalStack = [];
-    page = 'person';
+    setPage('person', el.dataset.openPerson);
     render();
   }));
   $$('[data-edit-person]').forEach(b => (b.onclick = e => {
@@ -1305,7 +1349,7 @@ function wire() {
           selectedPersonId = data.owners[0]?.id || null;
         }
         if (page === 'person') {
-          page = 'people';
+          setPage('people', null);
         }
         await persist();
         toast('Человек удалён');
@@ -2245,7 +2289,7 @@ function installGlobal() {
       } else if (page === 'calendar') {
         $('#cal-search')?.focus();
       } else {
-        page = 'accounts';
+        setPage('accounts');
         render();
         $('#search')?.focus();
       }
