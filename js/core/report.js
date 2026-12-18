@@ -569,10 +569,15 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
   });
   y -= 10;
 
-  // --- КАРТОЧКИ KPI (6 карточек: 2 ряда по 3) ---
+// --- КАРТОЧКИ KPI (6 карточек: 2 ряда по 3) ---
   const cardGap = 8;
-  const cardHeight = 36;
+  const cardHeight = 42;
   const cardWidth = (contentWidth - cardGap * 2) / 3;
+
+  const monthlyByCurrency = {};
+  for (const [curr, val] of Object.entries(dailyByCurrency)) {
+    monthlyByCurrency[curr] = val * 30;
+  }
 
   const drawKpiRow = rowCards => {
     ensureSpace(cardHeight + 8);
@@ -588,21 +593,29 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
         borderWidth: 0.7
       });
       drawText(kpi.label, kx + 8, y - 6, { size: 6.7, color: C_MUTED, maxWidth: cardWidth - 16 });
-      drawText(kpi.value, kx + 8, y - 18, { size: 9.0, color: kpi.color, maxWidth: cardWidth - 16 });
+      drawText(kpi.value, kx + 8, y - 19, { size: 9.2, color: kpi.color, maxWidth: cardWidth - 16 });
+      if (kpi.subValue) {
+        drawText(kpi.subValue, kx + 8, y - 31, { size: 6.7, color: C_MUTED, maxWidth: cardWidth - 16 });
+      }
     });
     y -= cardHeight + 8;
   };
 
   drawKpiRow([
-    { label: 'СУММА ПОЛОЖИЛ', value: formatTotalsMap(principalByCurrency), color: C_TEXT },
-    { label: '% НА СЕГОДНЯ', value: `+${formatTotalsMap(interestTodayByCurrency)}`, color: C_POSITIVE },
-    { label: 'ИТОГ (ПРИБЫЛЬ К СРОКУ)', value: `+${formatTotalsMap(profitByCurrency)}`, color: C_POSITIVE }
+    { label: 'ТЕЛО ВКЛАДА', value: formatTotalsMap(principalByCurrency), color: C_TEXT },
+    { label: 'НА СЕГОДНЯ', value: formatTotalsMap(todayByCurrency), color: C_TEXT },
+    { label: 'ИТОГО В КОНЦЕ', value: formatTotalsMap(closingByCurrency), color: C_POSITIVE }
   ]);
 
   drawKpiRow([
-    { label: 'В ДЕНЬ', value: `+${formatTotalsMap(dailyByCurrency)}`, color: C_ACCENT },
-    { label: 'НА СЕГОДНЯ', value: formatTotalsMap(todayByCurrency), color: C_TEXT },
-    { label: 'НА КОНЕЦ (ПОСЛЕ ЗАКРЫТИЯ)', value: formatTotalsMap(closingByCurrency), color: C_POSITIVE }
+    {
+      label: 'В ДЕНЬ / МЕСЯЦ',
+      value: `+${formatTotalsMap(dailyByCurrency)}`,
+      subValue: `~${formatTotalsMap(monthlyByCurrency)} / мес.`,
+      color: C_ACCENT
+    },
+    { label: '% НА СЕГОДНЯ', value: `+${formatTotalsMap(interestTodayByCurrency)}`, color: C_POSITIVE },
+    { label: 'ПРИБЫЛЬ К СРОКУ', value: `+${formatTotalsMap(profitByCurrency)}`, color: C_POSITIVE }
   ]);
   y -= 2;
 
