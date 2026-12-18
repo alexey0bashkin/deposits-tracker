@@ -27,7 +27,7 @@ import {
   updateAccountPassword, signOutCloud, pullCloudData, pushCloudData
 } from './core/cloud.js';
 import {
-  $, $$, uid, today, esc, toast, TYPE_NAMES, normalizePin, blankData
+  $, $$, uid, today, formatDate, esc, toast, TYPE_NAMES, normalizePin, blankData
 } from './core/utils.js';
 import {
   appLogoSVG, navItems, renderKeypadHTML, closeAllDropdowns,
@@ -44,6 +44,7 @@ const SESSION_PIN_KEY = 'dt_session_pin';
 const PAGE_STORAGE_KEY = 'dt_active_page';
 const PERSON_STORAGE_KEY = 'dt_selected_person_id';
 const SCROLL_STORAGE_KEY = 'dt_scroll_by_route_v1';
+const HISTORY_PAGE_SIZE = 10;
 const ALLOWED_PAGES = new Set([
   'dashboard', 'accounts', 'people', 'person',
   'banks', 'history', 'calendar', 'settings'
@@ -322,6 +323,7 @@ let data = null,
   historySearchTerm = '',
   historyFilterType = 'all',
   historySortBy = 'dateDesc',
+  historyLimit = HISTORY_PAGE_SIZE,
   calMonth = today().slice(0, 7),
   calSelectedDate = null,
   calSearchTerm = '',
@@ -355,6 +357,9 @@ function setPage(nextPage, nextPersonId = undefined, { updateHash = true, replac
   page = ALLOWED_PAGES.has(nextPage) ? nextPage : 'dashboard';
   if (nextPersonId !== undefined) {
     selectedPersonId = nextPersonId;
+  }
+  if (page === 'history') {
+    historyLimit = HISTORY_PAGE_SIZE;
   }
   persistActiveRoute(page, selectedPersonId);
   if (updateHash) {
@@ -1106,7 +1111,7 @@ function getContext() {
     profile: getProfileInfo(),
     hideBalances, viewMode, filterType, filterOwner, searchTerm, sortBy,
     bankSearchTerm, bankSortBy, peopleSearchTerm, peopleFilterStatus, peopleSortBy,
-    historySearchTerm, historyFilterType, historySortBy,
+    historySearchTerm, historyFilterType, historySortBy, historyLimit,
     selectedPersonId: activePerson?.id || null,
     calMonth, calSelectedDate, calSearchTerm, calFilterType, calFilterBank, calSortBy,
     save, log, persist, render, bankName, ownerName, activeTaxLimit,
@@ -1495,7 +1500,7 @@ function wire() {
   bindSearch('#search', v => { searchTerm = v; });
   bindSearch('#bank-search', v => { bankSearchTerm = v; });
   bindSearch('#people-search', v => { peopleSearchTerm = v; });
-  bindSearch('#history-search', v => { historySearchTerm = v; });
+  bindSearch('#history-search', v => { historySearchTerm = v; historyLimit = HISTORY_PAGE_SIZE; });
   bindSearch('#cal-search', v => { calSearchTerm = v; });
 
   enhanceSelects();
@@ -1512,8 +1517,8 @@ function wire() {
   bindSelect('#bank-sort', v => { bankSortBy = v; });
   bindSelect('#people-filter', v => { peopleFilterStatus = v; });
   bindSelect('#people-sort', v => { peopleSortBy = v; });
-  bindSelect('#history-type-filter', v => { historyFilterType = v; });
-  bindSelect('#history-sort', v => { historySortBy = v; });
+  bindSelect('#history-type-filter', v => { historyFilterType = v; historyLimit = HISTORY_PAGE_SIZE; });
+  bindSelect('#history-sort', v => { historySortBy = v; historyLimit = HISTORY_PAGE_SIZE; });
   bindSelect('#cal-type-filter', v => { calFilterType = v; });
   bindSelect('#cal-bank-filter', v => { calFilterBank = v; });
   bindSelect('#cal-sort', v => { calSortBy = v; });
@@ -1658,6 +1663,14 @@ async function action(act, id, el = null) {
     case 'import-merge': importFile('merge'); break;
     case 'export-csv': exportCSV(); break;
     case 'export-ics-all': exportICSAll(); break;
+    case 'history-load-more':
+      historyLimit += HISTORY_PAGE_SIZE;
+      render({ preserveScroll: true });
+      break;
+    case 'history-show-all':
+      historyLimit = Math.max(HISTORY_PAGE_SIZE, (data?.history || []).length);
+      render({ preserveScroll: true });
+      break;
     case 'toggle-hide':
       hideBalances = !hideBalances;
       localStorage.setItem('dt_hide_balances', hideBalances ? '1' : '0');
