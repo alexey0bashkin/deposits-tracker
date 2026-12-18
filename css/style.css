@@ -566,6 +566,7 @@ label {
   position: relative;
   z-index: 1;
   width: min(420px, 100%);
+  margin: 0 auto;
   padding: 32px 26px 26px;
   background: var(--glass);
   backdrop-filter: blur(28px) saturate(180%);
@@ -577,7 +578,7 @@ label {
   animation: modalPop 0.34s var(--spring);
 }
 
-/* ПК-режим экрана входа: двухоконная композиция (опционально: добавь .auth-split на .lock-screen или .lock-card.auth-split) */
+/* ПК-режим экрана входа: двухоконная композиция */
 @media (min-width: 900px) {
   .lock-screen.auth-split {
     display: grid;
@@ -586,13 +587,15 @@ label {
     max-width: 1060px;
     margin: 0 auto;
     padding: 36px 28px;
-    align-items: stretch;
+    align-items: center;
+    align-content: center;
   }
 
   .lock-showcase {
     display: flex;
     flex-direction: column;
     justify-content: space-between;
+    height: 100%;
     padding: 38px 36px;
     border-radius: 30px;
     color: #fff;
@@ -633,13 +636,23 @@ label {
   }
 
   .lock-screen.auth-split .lock-card {
-    width: 100%; max-width: none; display: flex; flex-direction: column;
-    justify-content: center; padding: 38px 36px; border-radius: 30px;
-    text-align: left; animation: authPanelIn 0.48s var(--spring);
+    width: 100%;
+    max-width: 460px;
+    justify-self: center;
+    align-self: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 38px 36px;
+    border-radius: 30px;
+    text-align: center;
+    animation: authPanelIn 0.48s var(--spring);
   }
-  .lock-screen.auth-split .lock-card .brandmark { margin: 0 0 18px; }
-  .lock-screen.auth-split .lock-card h1 { font-size: 27px; }
-  .lock-screen.auth-split .lock-card > p { text-align: left; margin-bottom: 22px; }
+  .lock-screen.auth-split .lock-card .brandmark { margin: 0 auto 18px; }
+  .lock-screen.auth-split .lock-card h1 { font-size: 27px; text-align: center; }
+  .lock-screen.auth-split .lock-card > p { text-align: center; margin-bottom: 22px; }
+  .lock-screen.auth-split .lock-card form { width: 100%; text-align: left; }
 }
 
 .lock-showcase { display: none; }
@@ -652,7 +665,7 @@ label {
 .lock-card .small { margin-top: 16px; margin-bottom: 0; font-size: 12px; line-height: 1.45; }
 
 .pin-input { text-align: center; font-size: 24px !important; font-weight: 800; letter-spacing: 0.35em; font-variant-numeric: tabular-nums; }
-.pin-dots { display: flex; justify-content: center; align-items: center; gap: 14px; min-height: 28px; margin: 16px 0 22px; }
+.pin-dots { display: flex; justify-content: center; align-items: center; gap: 14px; min-height: 28px; width: 100%; margin: 16px auto 22px; }
 .pin-dot {
   width: 14px; height: 14px; border-radius: 50%;
   border: 2px solid color-mix(in srgb, var(--muted) 50%, transparent);
@@ -665,7 +678,7 @@ label {
 .pin-dots.error { animation: pinShake 0.34s var(--ease-out); }
 .pin-dots.error .pin-dot { border-color: var(--red); background: var(--red); }
 
-.pin-keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; max-width: 276px; margin: 0 auto; }
+.pin-keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; width: 100%; max-width: 276px; margin: 0 auto; }
 .pin-key {
   width: 76px; height: 76px; min-height: 76px; padding: 0; margin: 0 auto; border-radius: 50%;
   background: var(--surface2); border: 1px solid var(--border); color: var(--text);
@@ -680,7 +693,7 @@ label {
 .pin-key.fn:hover { background: var(--surface2); color: var(--text); }
 .pin-key.fn.bio { color: var(--accent); }
 .pin-key.empty { visibility: hidden; pointer-events: none; }
-.pin-submit-row { margin-top: 16px; display: flex; justify-content: center; }
+.pin-submit-row { margin-top: 16px; display: flex; justify-content: center; width: 100%; }
 .pin-submit-row button { width: 100%; max-width: 276px; }
 
 /* =========================================================
