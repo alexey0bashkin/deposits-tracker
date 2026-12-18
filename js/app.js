@@ -650,9 +650,8 @@ function renderAuthScreen(initialMode = 'login') {
     };
 
     app.innerHTML = `
-      <div class="lock-screen auth-split">
-        ${renderAuthShowcaseHTML()}
-        <div class="lock-card" style="max-width:400px;text-align:left">
+      <div class="lock-screen" style="display:flex;align-items:center;justify-content:center;min-height:100dvh;width:100%;padding:24px;box-sizing:border-box;">
+        <div class="lock-card" style="width:min(420px,100%);margin:0 auto;text-align:left">
           <div style="text-align:center;margin-bottom:14px">
             <div class="brandmark" style="margin:0 auto 10px">${appLogoSVG}</div>
             <h1 style="margin:0 0 6px">${titleMap[mode]}</h1>
@@ -1915,9 +1914,8 @@ function lockScreen(autoBio = false) {
   let busy = false;
 
   $('#app').innerHTML = `
-    <div class="lock-screen auth-split">
-      ${renderAuthShowcaseHTML()}
-      <div class="lock-card">
+    <div class="lock-screen" style="display:flex;align-items:center;justify-content:center;min-height:100dvh;width:100%;padding:24px;box-sizing:border-box;">
+      <div class="lock-card" style="width:min(420px,100%);margin:0 auto;display:flex;flex-direction:column;align-items:center;text-align:center;">
         <div class="brandmark">${appLogoSVG}</div>
         <h1>Капитал</h1>
         <p>Аккаунт: <b>${esc(cloudUser.email || 'авторизован')}</b></p>
