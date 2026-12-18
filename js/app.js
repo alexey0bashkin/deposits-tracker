@@ -49,8 +49,49 @@ const ALLOWED_PAGES = new Set([
   'banks', 'history', 'calendar', 'settings'
 ]);
 
+const ROUTES = [
+  { pattern: /^\/?$/, page: 'dashboard' },
+  { pattern: /^\/dashboard\/?$/, page: 'dashboard' },
+  { pattern: /^\/accounts\/?$/, page: 'accounts' },
+  { pattern: /^\/people\/?$/, page: 'people' },
+  { pattern: /^\/person\/([^/]+)\/?$/, page: 'person', param: 'personId' },
+  { pattern: /^\/banks\/?$/, page: 'banks' },
+  { pattern: /^\/history\/?$/, page: 'history' },
+  { pattern: /^\/calendar\/?$/, page: 'calendar' },
+  { pattern: /^\/settings\/?$/, page: 'settings' }
+];
+
+function isAuthHash(hash = location.hash) {
+  const s = String(hash || '');
+  return s.includes('access_token=') || s.includes('refresh_token=') || s.includes('type=recovery') || s.includes('error_description=');
+}
+
+function buildHash(targetPage, personId = null) {
+  if (targetPage === 'person' && personId) {
+    return `#/person/${encodeURIComponent(personId)}`;
+  }
+  return targetPage === 'dashboard' ? '#/dashboard' : `#/${targetPage}`;
+}
+
+function parseHashRoute(hash = location.hash) {
+  if (!hash || isAuthHash(hash)) return null;
+  const clean = hash.replace(/^#/, '');
+  const path = clean.startsWith('/') ? clean : `/${clean}`;
+  for (const r of ROUTES) {
+    const m = path.match(r.pattern);
+    if (m) {
+      return {
+        page: r.page,
+        personId: r.param ? decodeURIComponent(m[1]) : null
+      };
+    }
+  }
+  return { page: 'dashboard', personId: null };
+}
+
 const scrollByRoute = loadScrollMap();
 let scrollSaveRaf = 0;
+let suppressHashChange = false;
 
 function loadScrollMap() {
   const map = new Map();
@@ -93,6 +134,12 @@ function loadSavedPersonId() {
   }
 }
 
+function getInitialRoute() {
+  const fromHash = parseHashRoute();
+  if (fromHash) return fromHash;
+  return { page: loadSavedPage(), personId: loadSavedPersonId() };
+}
+
 function persistActiveRoute(nextPage, nextPersonId = null) {
   try {
     if (ALLOWED_PAGES.has(nextPage)) {
@@ -104,6 +151,19 @@ function persistActiveRoute(nextPage, nextPersonId = null) {
       localStorage.removeItem(PERSON_STORAGE_KEY);
     }
   } catch {}
+}
+
+function syncHash(targetPage, personId = null, { replace = false } = {}) {
+  if (isAuthHash()) return;
+  const nextHash = buildHash(targetPage, personId);
+  if (location.hash === nextHash) return;
+  suppressHashChange = true;
+  if (replace) {
+    history.replaceState(null, '', nextHash);
+  } else {
+    location.hash = nextHash;
+  }
+  setTimeout(() => { suppressHashChange = false; }, 0);
 }
 
 function getRouteKey(targetPage = page, targetPersonId = selectedPersonId) {
@@ -240,13 +300,15 @@ function renderBackupMetaCardHTML(meta) {
   `;
 }
 
+const initialRoute = getInitialRoute();
+
 let data = null,
   password = '',
   cloudUser = null,
   isRecoveryMode = false,
   isSessionUnlocked = false,
-  page = loadSavedPage(),
-  selectedPersonId = loadSavedPersonId(),
+  page = initialRoute.page,
+  selectedPersonId = initialRoute.personId,
   modalStack = [],
   searchTerm = '',
   filterType = 'all',
@@ -288,13 +350,16 @@ function invalidateCalcCache() {
   calcCache = null;
 }
 
-function setPage(nextPage, nextPersonId = undefined) {
+function setPage(nextPage, nextPersonId = undefined, { updateHash = true, replaceHash = false } = {}) {
   saveCurrentScroll(false);
   page = ALLOWED_PAGES.has(nextPage) ? nextPage : 'dashboard';
   if (nextPersonId !== undefined) {
     selectedPersonId = nextPersonId;
   }
   persistActiveRoute(page, selectedPersonId);
+  if (updateHash) {
+    syncHash(page, selectedPersonId, { replace: replaceHash });
+  }
   flushScrollMapToSession();
 }
 
@@ -686,6 +751,9 @@ async function afterAuthenticated(initialName = '') {
   }
 
   isSessionUnlocked = true;
+  if (!isAuthHash() && !parseHashRoute()) {
+    syncHash(page, selectedPersonId, { replace: true });
+  }
   render();
   scheduleLock();
   if (!data.onboarded) onboarding();
@@ -1086,7 +1154,7 @@ function render({ preserveScroll = false } = {}) {
   const app = $('#app');
 
   if (page === 'person' && (!selectedPersonId || !(data.owners || []).some(o => o.id === selectedPersonId))) {
-    setPage('people', null);
+    setPage('people', null, { replaceHash: true });
   }
 
   const activePersonObj = (data.owners || []).find(o => o.id === selectedPersonId) || data.owners?.[0] || null;
@@ -1311,7 +1379,7 @@ function wire() {
         data.owners = data.owners.filter(x => x.id !== id);
         scrollByRoute.delete(`person:${id}`);
         if (selectedPersonId === id) selectedPersonId = data.owners[0]?.id || null;
-        if (page === 'person') setPage('people', null);
+        if (page === 'person') setPage('people', null, { replaceHash: true });
         await persist();
         toast('Человек удалён');
       }
@@ -2099,6 +2167,21 @@ function installSwipeRefresh() {
 function installGlobal() {
   if (globalInstalled) return;
   globalInstalled = true;
+
+  window.addEventListener('hashchange', () => {
+    if (suppressHashChange || isAuthHash()) return;
+    const next = parseHashRoute();
+    if (!next) return;
+    if (data && isSessionUnlocked) {
+      modalStack = [];
+      setPage(next.page, next.personId ?? (next.page === 'person' ? selectedPersonId : null), { updateHash: false });
+      render();
+    } else {
+      page = next.page;
+      selectedPersonId = next.personId;
+      persistActiveRoute(page, selectedPersonId);
+    }
+  });
 
   document.addEventListener('scroll', e => {
     if (!data || !isSessionUnlocked) return;
