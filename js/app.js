@@ -330,6 +330,24 @@ function renderBackupMetaCardHTML(meta) {
   `;
 }
 
+function renderAuthShowcaseHTML() {
+  return `
+    <aside class="lock-showcase">
+      <div>
+        <span class="lock-showcase-badge">AES-GCM · Supabase · Web Push</span>
+        <h2>Капитал под контролем</h2>
+        <p>Вклады, лимиты АСВ, налоговый радар и фоновые напоминания — без лишнего шума.</p>
+        <div class="lock-features">
+          <div class="lock-feature">Локальное шифрование сейфа и авто-лок по бездействию</div>
+          <div class="lock-feature">Синхронизация между ПК и PWA на экране «Домой»</div>
+          <div class="lock-feature">Уведомления о выплатах, закрытии и промо-ставках</div>
+        </div>
+      </div>
+      <small style="opacity:.78">Десктоп-режим · Авторизация и разблокировка PIN</small>
+    </aside>
+  `;
+}
+
 const initialRoute = getInitialRoute();
 
 let data = null,
@@ -632,7 +650,8 @@ function renderAuthScreen(initialMode = 'login') {
     };
 
     app.innerHTML = `
-      <div class="lock-screen">
+      <div class="lock-screen auth-split">
+        ${renderAuthShowcaseHTML()}
         <div class="lock-card" style="max-width:400px;text-align:left">
           <div style="text-align:center;margin-bottom:14px">
             <div class="brandmark" style="margin:0 auto 10px">${appLogoSVG}</div>
@@ -1896,7 +1915,8 @@ function lockScreen(autoBio = false) {
   let busy = false;
 
   $('#app').innerHTML = `
-    <div class="lock-screen">
+    <div class="lock-screen auth-split">
+      ${renderAuthShowcaseHTML()}
       <div class="lock-card">
         <div class="brandmark">${appLogoSVG}</div>
         <h1>Капитал</h1>
