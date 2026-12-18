@@ -326,6 +326,18 @@ export function dashboardView(ctx) {
     : 0;
   const monthlyIncome = Math.round((primaryTotal * (weightedRate / 100)) / 12);
 
+  const dailyIncome = primaryAccounts.reduce((sum, a) => {
+  const c = accountCalc(a) || {};
+  const principal = Number(c.principalBalance ?? a.initialAmount ?? 0) || 0;
+  const rate = Number(a.rate || 0);
+  const daily = Number.isFinite(Number(c.dailyInterest))
+    ? Number(c.dailyInterest)
+    : Number.isFinite(Number(c.dailyAccrual))
+      ? Number(c.dailyAccrual)
+      : (principal * (rate / 100)) / 365;
+  return sum + daily;
+}, 0);
+
   const bankMap = new Map();
   for (const a of primaryAccounts) {
     const bId = a.bankId || 'none';
@@ -606,12 +618,16 @@ export function dashboardView(ctx) {
 
       <div class="hero-metrics">
         <div class="hero-metric">
-          <span>Проценты к сроку</span>
-          <strong>+${mask(formatMoney(profitEndOfTerm, primaryCurrency))}</strong>
+          <span>За день (~)</span>
+          <strong>+${mask(formatMoney(dailyIncome, primaryCurrency))}</strong>
         </div>
         <div class="hero-metric">
           <span>В месяц (~)</span>
           <strong>+${mask(formatMoney(monthlyIncome, primaryCurrency))}</strong>
+        </div>
+        <div class="hero-metric">
+          <span>Проценты к сроку</span>
+          <strong>+${mask(formatMoney(profitEndOfTerm, primaryCurrency))}</strong>
         </div>
         <div class="hero-metric">
           <span>Средняя ставка</span>
