@@ -43,12 +43,38 @@ import { showPreloader, hidePreloader } from './ui/preloader.js';
 const SESSION_PIN_KEY = 'dt_session_pin';
 const PAGE_STORAGE_KEY = 'dt_active_page';
 const PERSON_STORAGE_KEY = 'dt_selected_person_id';
+const SCROLL_STORAGE_KEY = 'dt_scroll_by_route_v1';
 const ALLOWED_PAGES = new Set([
   'dashboard', 'accounts', 'people', 'person',
   'banks', 'history', 'calendar', 'settings'
 ]);
 
-const scrollByRoute = new Map();
+const scrollByRoute = loadScrollMap();
+let scrollSaveRaf = 0;
+
+function loadScrollMap() {
+  const map = new Map();
+  try {
+    const raw = sessionStorage.getItem(SCROLL_STORAGE_KEY);
+    if (!raw) return map;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      for (const [k, v] of Object.entries(parsed)) {
+        const num = Number(v);
+        if (Number.isFinite(num) && num >= 0) map.set(k, num);
+      }
+    }
+  } catch {}
+  return map;
+}
+
+function flushScrollMapToSession() {
+  try {
+    const obj = {};
+    for (const [k, v] of scrollByRoute.entries()) obj[k] = v;
+    sessionStorage.setItem(SCROLL_STORAGE_KEY, JSON.stringify(obj));
+  } catch {}
+}
 
 function loadSavedPage() {
   try {
@@ -86,34 +112,51 @@ function getRouteKey(targetPage = page, targetPersonId = selectedPersonId) {
     : targetPage;
 }
 
-function getMainScrollEl() {
+function getScrollTopNow() {
   const main = document.querySelector('.main');
-  if (main && main.scrollHeight > main.clientHeight + 2) return main;
-  return null;
+  const winTop = Math.max(
+    window.scrollY || 0,
+    document.documentElement.scrollTop || 0,
+    document.body?.scrollTop || 0
+  );
+  if (main && main.scrollHeight > main.clientHeight + 2) {
+    return Math.max(main.scrollTop || 0, winTop);
+  }
+  return winTop;
 }
 
-function saveCurrentScroll() {
+function saveCurrentScroll(persistSession = false) {
   const key = getRouteKey();
-  const main = getMainScrollEl();
-  const top = main
-    ? main.scrollTop
-    : Math.max(window.scrollY || 0, document.documentElement.scrollTop || 0);
+  const top = Math.max(0, Math.round(getScrollTopNow()));
   scrollByRoute.set(key, top);
+  if (persistSession) flushScrollMapToSession();
+}
+
+function scheduleSaveCurrentScroll() {
+  if (scrollSaveRaf) return;
+  scrollSaveRaf = requestAnimationFrame(() => {
+    scrollSaveRaf = 0;
+    saveCurrentScroll(false);
+  });
 }
 
 function applyScrollTop(top) {
+  const safeTop = Math.max(0, Number(top) || 0);
   const main = document.querySelector('.main');
-  if (main) main.scrollTop = top;
-  window.scrollTo(0, top);
-  document.documentElement.scrollTop = top;
-  document.body.scrollTop = top;
+  if (main) main.scrollTop = safeTop;
+  window.scrollTo(0, safeTop);
+  document.documentElement.scrollTop = safeTop;
+  if (document.body) document.body.scrollTop = safeTop;
 }
 
-function restoreScrollForRoute(targetPage = page, targetPersonId = selectedPersonId, { resetToTop = true } = {}) {
+function restoreScrollForRoute(targetPage = page, targetPersonId = selectedPersonId) {
   const key = getRouteKey(targetPage, targetPersonId);
-  const targetTop = resetToTop ? 0 : (scrollByRoute.get(key) ?? 0);
+  const targetTop = scrollByRoute.get(key) ?? 0;
   applyScrollTop(targetTop);
-  requestAnimationFrame(() => applyScrollTop(targetTop));
+  requestAnimationFrame(() => {
+    applyScrollTop(targetTop);
+    requestAnimationFrame(() => applyScrollTop(targetTop));
+  });
 }
 
 function normalizeAlarmTime(raw) {
@@ -245,20 +288,14 @@ function invalidateCalcCache() {
   calcCache = null;
 }
 
-function setPage(nextPage, nextPersonId = undefined, { resetScroll = true } = {}) {
-  const prevKey = getRouteKey();
-  saveCurrentScroll();
-
+function setPage(nextPage, nextPersonId = undefined) {
+  saveCurrentScroll(false);
   page = ALLOWED_PAGES.has(nextPage) ? nextPage : 'dashboard';
   if (nextPersonId !== undefined) {
     selectedPersonId = nextPersonId;
   }
   persistActiveRoute(page, selectedPersonId);
-
-  const nextKey = getRouteKey();
-  if (resetScroll && nextKey !== prevKey) {
-    scrollByRoute.set(nextKey, 0);
-  }
+  flushScrollMapToSession();
 }
 
 function normalizeStateData(raw) {
@@ -279,12 +316,8 @@ function normalizeStateData(raw) {
   const fallbackOwnerId = base.owners[0].id;
 
   base.accounts = (base.accounts || []).map(acc => {
-    if (!acc.ownerId) {
-      return { ...acc, ownerId: fallbackOwnerId };
-    }
-    if (validOwnerIds.has(acc.ownerId)) {
-      return acc;
-    }
+    if (!acc.ownerId) return { ...acc, ownerId: fallbackOwnerId };
+    if (validOwnerIds.has(acc.ownerId)) return acc;
     const restored = {
       id: acc.ownerId,
       name: `Владелец ${String(acc.ownerId).slice(0, 8)}`,
@@ -311,7 +344,6 @@ function normalizeStateData(raw) {
     ...(base.settings.calendar || {})
   };
   base.settings.calendar.alarmTime = normalizeAlarmTime(base.settings.calendar.alarmTime);
-
   return base;
 }
 
@@ -342,9 +374,7 @@ function syncCloudNow() {
       isSyncingCloud = true;
       try {
         await pushCloudData(supabase, snapshot);
-        if (data?.settings) {
-          data.settings.updatedAt = syncStamp;
-        }
+        if (data?.settings) data.settings.updatedAt = syncStamp;
       } finally {
         isSyncingCloud = false;
       }
@@ -387,10 +417,8 @@ async function pullCloudChanges(silent = true) {
 
     data = nextData;
     invalidateCalcCache();
-    if (password) {
-      await writeVaultQueued(structuredClone(data), password);
-    }
-    render();
+    if (password) await writeVaultQueued(structuredClone(data), password);
+    render({ preserveScroll: true });
     if (!silent) toast('Данные обновлены из облака');
     return true;
   } catch (err) {
@@ -413,17 +441,13 @@ function save() {
   invalidateCalcCache();
 
   const tasks = [];
-  if (password) {
-    tasks.push(writeVaultQueued(structuredClone(data), password));
-  }
-  if (cloudUser) {
-    tasks.push(syncCloudNow());
-  }
+  if (password) tasks.push(writeVaultQueued(structuredClone(data), password));
+  if (cloudUser) tasks.push(syncCloudNow());
   return Promise.all(tasks);
 }
 
 function persist() {
-  render();
+  render({ preserveScroll: true });
   return save();
 }
 
@@ -455,9 +479,7 @@ async function handleCloudSignOut() {
   if (isSigningOut) return;
   isSigningOut = true;
   try {
-    if (data && cloudUser) {
-      await flushPendingPersistence(1500);
-    }
+    if (data && cloudUser) await flushPendingPersistence(1500);
     await signOutCloud(supabase);
     cloudUser = null;
     data = null;
@@ -565,17 +587,13 @@ function renderAuthScreen(initialMode = 'login') {
     bindPasswordToggles(app);
 
     $$('[data-auth-mode]').forEach(btn => {
-      btn.onclick = () => {
-        mode = btn.dataset.authMode;
-        paint();
-      };
+      btn.onclick = () => { mode = btn.dataset.authMode; paint(); };
     });
 
     $('#auth-screen-form').onsubmit = async e => {
       e.preventDefault();
       const btn = $('#auth-submit-btn');
       if (btn) btn.disabled = true;
-
       try {
         if (mode === 'login') {
           const email = ($('#auth-email')?.value || '').trim();
@@ -659,9 +677,7 @@ async function afterAuthenticated(initialName = '') {
     if (defaultOwner) defaultOwner.name = initialName;
   }
 
-  if (password) {
-    await writeVaultQueued(structuredClone(data), password);
-  }
+  if (password) await writeVaultQueued(structuredClone(data), password);
   await pushCloudData(supabase, data);
 
   if (hasVault() && !unlockedBySessionPin && !isSessionUnlocked) {
@@ -880,40 +896,20 @@ function collectAllCalendarEvents() {
     const calc = accountCalc(a);
     if (a.endDate) {
       items.push({
-        uid: `${a.id}-end_date`,
-        account: a,
-        accountId: a.id,
-        accountName: a.name,
-        ownerId: a.ownerId || '',
-        ownerName: pName,
-        bankId: a.bankId || '',
-        bankName: bName,
-        type: 'end_date',
-        typeLabel: 'Окончание вклада',
-        title: `Окончание: ${a.name} (${bName})`,
-        date: a.endDate,
-        principalBalance: calc.principalBalance,
-        amountText: formatMoney(calc.finalBalance, a.currency),
-        rate: Number(a.rate || 0)
+        uid: `${a.id}-end_date`, account: a, accountId: a.id, accountName: a.name,
+        ownerId: a.ownerId || '', ownerName: pName, bankId: a.bankId || '', bankName: bName,
+        type: 'end_date', typeLabel: 'Окончание вклада', title: `Окончание: ${a.name} (${bName})`,
+        date: a.endDate, principalBalance: calc.principalBalance,
+        amountText: formatMoney(calc.finalBalance, a.currency), rate: Number(a.rate || 0)
       });
     }
     if (a.interestPayment !== 'end' && a.nextInterestDate) {
       items.push({
-        uid: `${a.id}-interest_payment`,
-        account: a,
-        accountId: a.id,
-        accountName: a.name,
-        ownerId: a.ownerId || '',
-        ownerName: pName,
-        bankId: a.bankId || '',
-        bankName: bName,
-        type: 'interest_payment',
-        typeLabel: 'Выплата процентов',
-        title: `Выплата процентов: ${a.name} (${bName})`,
-        date: a.nextInterestDate,
-        principalBalance: calc.principalBalance,
-        amountText: formatMoney(calc.principalBalance, a.currency),
-        rate: Number(a.rate || 0)
+        uid: `${a.id}-interest_payment`, account: a, accountId: a.id, accountName: a.name,
+        ownerId: a.ownerId || '', ownerName: pName, bankId: a.bankId || '', bankName: bName,
+        type: 'interest_payment', typeLabel: 'Выплата процентов', title: `Выплата процентов: ${a.name} (${bName})`,
+        date: a.nextInterestDate, principalBalance: calc.principalBalance,
+        amountText: formatMoney(calc.principalBalance, a.currency), rate: Number(a.rate || 0)
       });
     }
   }
@@ -944,6 +940,7 @@ function markCalendarOutdated(accountId) {
 }
 
 function openModal(title, body, submitLabel = 'Сохранить', onRestore = null) {
+  saveCurrentScroll(false);
   const html = `
     <div class="modal-backdrop" id="modal-backdrop">
       <div class="modal" id="modal-sheet" role="dialog" aria-modal="true">
@@ -1089,7 +1086,7 @@ function render({ preserveScroll = false } = {}) {
   const app = $('#app');
 
   if (page === 'person' && (!selectedPersonId || !(data.owners || []).some(o => o.id === selectedPersonId))) {
-    setPage('people', null, { resetScroll: true });
+    setPage('people', null);
   }
 
   const activePersonObj = (data.owners || []).find(o => o.id === selectedPersonId) || data.owners?.[0] || null;
@@ -1182,7 +1179,11 @@ function render({ preserveScroll = false } = {}) {
   `;
 
   if (!preserveScroll) {
-    restoreScrollForRoute(page, selectedPersonId, { resetToTop: false });
+    restoreScrollForRoute(page, selectedPersonId);
+  } else {
+    const key = getRouteKey(page, selectedPersonId);
+    const savedTop = scrollByRoute.get(key);
+    if (typeof savedTop === 'number') applyScrollTop(savedTop);
   }
 
   wire();
@@ -1249,7 +1250,7 @@ function bindMobileNavSlider() {
       const targetPage = navItems[previewIdx]?.[0];
       if (targetPage && targetPage !== page) {
         modalStack = [];
-        setPage(targetPage, undefined, { resetScroll: true });
+        setPage(targetPage);
         render();
       } else {
         const currentIdx = Math.max(0, navItems.findIndex(([id]) => id === navPageForActive));
@@ -1266,7 +1267,7 @@ function wire() {
   $$('[data-alarm-day]').forEach(btn => (btn.onclick = () => btn.classList.toggle('active')));
   $$('[data-page]').forEach(b => (b.onclick = () => {
     modalStack = [];
-    setPage(b.dataset.page, undefined, { resetScroll: true });
+    setPage(b.dataset.page);
     render();
   }));
   $$('[data-action]').forEach(b => (b.onclick = e => {
@@ -1284,7 +1285,7 @@ function wire() {
   $$('[data-open-person]').forEach(el => (el.onclick = e => {
     if (e.target.closest('button, a')) return;
     modalStack = [];
-    setPage('person', el.dataset.openPerson, { resetScroll: true });
+    setPage('person', el.dataset.openPerson);
     render();
   }));
   $$('[data-edit-person]').forEach(b => (b.onclick = e => {
@@ -1308,8 +1309,9 @@ function wire() {
       danger: true,
       onConfirm: async () => {
         data.owners = data.owners.filter(x => x.id !== id);
+        scrollByRoute.delete(`person:${id}`);
         if (selectedPersonId === id) selectedPersonId = data.owners[0]?.id || null;
-        if (page === 'person') setPage('people', null, { resetScroll: true });
+        if (page === 'person') setPage('people', null);
         await persist();
         toast('Человек удалён');
       }
@@ -1675,7 +1677,7 @@ async function action(act, id, el = null) {
       deleteAccountById(id, { closeAllModals: true });
       break;
     case 'lock':
-      saveCurrentScroll();
+      saveCurrentScroll(true);
       isSessionUnlocked = false;
       setSessionPin('');
       await save();
@@ -1699,7 +1701,7 @@ async function action(act, id, el = null) {
           lastLocalSaveAt = Date.now();
           if (password) await writeVaultQueued(structuredClone(data), password);
           await syncCloudNow();
-          render();
+          render({ preserveScroll: true });
           toast('Данные очищены');
         }
       });
@@ -1913,7 +1915,7 @@ function scheduleLock() {
   if (mins <= 0) return;
   lockTimer = setTimeout(() => {
     if (data && cloudUser) {
-      saveCurrentScroll();
+      saveCurrentScroll(true);
       isSessionUnlocked = false;
       setSessionPin('');
       save();
@@ -2081,7 +2083,7 @@ function installSwipeRefresh() {
       textEl.textContent = 'Обновление...';
       iconEl.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], { duration: 650, iterations: Infinity });
       navigator.vibrate?.(15);
-      saveCurrentScroll();
+      saveCurrentScroll(true);
       save();
       await flushPendingPersistence(1500);
       location.reload();
@@ -2098,6 +2100,12 @@ function installGlobal() {
   if (globalInstalled) return;
   globalInstalled = true;
 
+  document.addEventListener('scroll', e => {
+    if (!data || !isSessionUnlocked) return;
+    if (!e.target?.closest?.('.tg-select-menu')) closeAllDropdowns();
+    if (!e.target?.closest?.('.modal')) scheduleSaveCurrentScroll();
+  }, true);
+
   document.addEventListener('pointerdown', () => {
     lastActivity = Date.now();
     if (data && isSessionUnlocked) scheduleLock();
@@ -2105,9 +2113,6 @@ function installGlobal() {
   document.addEventListener('click', e => {
     if (!e.target.closest('.tg-select')) closeAllDropdowns();
   });
-  document.addEventListener('scroll', e => {
-    if (!e.target.closest?.('.tg-select-menu')) closeAllDropdowns();
-  }, true);
   document.addEventListener('keydown', e => {
     if (!data || !isSessionUnlocked) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -2121,7 +2126,7 @@ function installGlobal() {
       if (map[page]) {
         $(map[page])?.focus();
       } else {
-        setPage('accounts', undefined, { resetScroll: true });
+        setPage('accounts');
         render();
         $('#search')?.focus();
       }
@@ -2136,7 +2141,7 @@ function installGlobal() {
   document.addEventListener('visibilitychange', () => {
     if (!data || isAuthenticating || isSigningOut) return;
     if (document.hidden) {
-      saveCurrentScroll();
+      saveCurrentScroll(true);
       save();
     } else if (isSessionUnlocked) {
       const mins = Number(data?.settings?.security?.autoLock ?? 5);
@@ -2149,6 +2154,9 @@ function installGlobal() {
         pullCloudChanges(true);
       }
     }
+  });
+  window.addEventListener('pagehide', () => {
+    if (data) saveCurrentScroll(true);
   });
   window.addEventListener('focus', () => {
     if (data && cloudUser && isSessionUnlocked && !document.hidden && !isAuthenticating && !isSigningOut) {
