@@ -107,7 +107,7 @@ function endDateSortValue(acc) {
 /**
  * Нормализует метрики счёта:
  * - principal: сумма положил / текущее тело
- * - accruedToday: начислено на сегодня
+ * - accruedToday: начислено процентов на сегодня
  * - receivedInterest: сколько процентов уже пришло / выплачено
  * - netProfit: прибыль к сроку (какая сумма будет по проценту)
  * - closingAmount: сумма будет / после закрытия
@@ -211,6 +211,7 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
   const activeAccounts = accounts.filter(a => a.status === 'active');
 
   const principalByCurrency = {};
+  const interestTodayByCurrency = {};
   const dailyByCurrency = {};
   const todayByCurrency = {};
   const closingByCurrency = {};
@@ -226,6 +227,7 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
     const m = metricsByAccountId.get(a.id);
     const curr = a.currency || 'RUB';
     principalByCurrency[curr] = (principalByCurrency[curr] || 0) + m.principal;
+    interestTodayByCurrency[curr] = (interestTodayByCurrency[curr] || 0) + m.accruedToday;
     dailyByCurrency[curr] = (dailyByCurrency[curr] || 0) + m.dailyInterest;
     todayByCurrency[curr] = (todayByCurrency[curr] || 0) + (m.principal + m.accruedToday);
     closingByCurrency[curr] = (closingByCurrency[curr] || 0) + m.closingAmount;
@@ -567,54 +569,42 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
   });
   y -= 10;
 
-  // --- КАРТОЧКИ KPI (5 карточек в 2 ряда) ---
+  // --- КАРТОЧКИ KPI (6 карточек: 2 ряда по 3) ---
   const cardGap = 8;
   const cardHeight = 36;
+  const cardWidth = (contentWidth - cardGap * 2) / 3;
 
-  const topRowCards = [
-    { label: 'СУММА ПОЛОЖИЛ', value: formatTotalsMap(principalByCurrency), color: C_TEXT },
-    { label: 'ИТОГ (ПРИБЫЛЬ К СРОКУ)', value: `+${formatTotalsMap(profitByCurrency)}`, color: C_POSITIVE },
-    { label: 'В ДЕНЬ', value: `+${formatTotalsMap(dailyByCurrency)}`, color: C_ACCENT }
-  ];
-  const topWidth = (contentWidth - cardGap * 2) / 3;
-  ensureSpace(cardHeight + 8);
-  topRowCards.forEach((kpi, idx) => {
-    const kx = marginX + idx * (topWidth + cardGap);
-    page.drawRectangle({
-      x: kx,
-      y: y - cardHeight,
-      width: topWidth,
-      height: cardHeight,
-      color: C_CARD_BG,
-      borderColor: C_BORDER,
-      borderWidth: 0.7
+  const drawKpiRow = rowCards => {
+    ensureSpace(cardHeight + 8);
+    rowCards.forEach((kpi, idx) => {
+      const kx = marginX + idx * (cardWidth + cardGap);
+      page.drawRectangle({
+        x: kx,
+        y: y - cardHeight,
+        width: cardWidth,
+        height: cardHeight,
+        color: C_CARD_BG,
+        borderColor: C_BORDER,
+        borderWidth: 0.7
+      });
+      drawText(kpi.label, kx + 8, y - 6, { size: 6.7, color: C_MUTED, maxWidth: cardWidth - 16 });
+      drawText(kpi.value, kx + 8, y - 18, { size: 9.0, color: kpi.color, maxWidth: cardWidth - 16 });
     });
-    drawText(kpi.label, kx + 8, y - 6, { size: 6.7, color: C_MUTED, maxWidth: topWidth - 16 });
-    drawText(kpi.value, kx + 8, y - 18, { size: 9.0, color: kpi.color, maxWidth: topWidth - 16 });
-  });
-  y -= cardHeight + 8;
+    y -= cardHeight + 8;
+  };
 
-  const bottomRowCards = [
+  drawKpiRow([
+    { label: 'СУММА ПОЛОЖИЛ', value: formatTotalsMap(principalByCurrency), color: C_TEXT },
+    { label: '% НА СЕГОДНЯ', value: `+${formatTotalsMap(interestTodayByCurrency)}`, color: C_POSITIVE },
+    { label: 'ИТОГ (ПРИБЫЛЬ К СРОКУ)', value: `+${formatTotalsMap(profitByCurrency)}`, color: C_POSITIVE }
+  ]);
+
+  drawKpiRow([
+    { label: 'В ДЕНЬ', value: `+${formatTotalsMap(dailyByCurrency)}`, color: C_ACCENT },
     { label: 'НА СЕГОДНЯ', value: formatTotalsMap(todayByCurrency), color: C_TEXT },
     { label: 'НА КОНЕЦ (ПОСЛЕ ЗАКРЫТИЯ)', value: formatTotalsMap(closingByCurrency), color: C_POSITIVE }
-  ];
-  const bottomWidth = (contentWidth - cardGap) / 2;
-  ensureSpace(cardHeight + 10);
-  bottomRowCards.forEach((kpi, idx) => {
-    const kx = marginX + idx * (bottomWidth + cardGap);
-    page.drawRectangle({
-      x: kx,
-      y: y - cardHeight,
-      width: bottomWidth,
-      height: cardHeight,
-      color: C_CARD_BG,
-      borderColor: C_BORDER,
-      borderWidth: 0.7
-    });
-    drawText(kpi.label, kx + 8, y - 6, { size: 6.7, color: C_MUTED, maxWidth: bottomWidth - 16 });
-    drawText(kpi.value, kx + 8, y - 18, { size: 9.2, color: kpi.color, maxWidth: bottomWidth - 16 });
-  });
-  y -= cardHeight + 10;
+  ]);
+  y -= 2;
 
   // --- 1. ВЛАДЕЛЬЦЫ ---
   drawSectionTitle(`1. Сводка по владельцам (${owners.length})`);
