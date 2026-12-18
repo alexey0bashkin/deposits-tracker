@@ -680,7 +680,12 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
       { title: 'Счетов', width: 7, align: 'right' },
       { title: 'Сумма в руб.', width: 13, align: 'right' },
       { title: 'В день', width: 10, align: 'right', color: C_ACCENT },
-      { title: 'На сегодня / конец', width: 15, align: 'right', color: C_POSITIVE },
+      {
+        title: 'Конец / на сегодня',
+        width: 15,
+        align: 'right',
+        color: (_val, row) => row?.closingColor || C_POSITIVE
+      },
       {
         title: 'Статус АСВ (1,4 млн / чел.)',
         width: 21,
@@ -689,12 +694,13 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
       { title: 'Комментарий / ссылка', width: 18 }
     ],
     sortedBanks.map(({ b, count, rubTotal, rubDaily, rubToday, rubClosing, statusText }) => ({
+      closingColor: C_POSITIVE,
       cells: [
         b.name,
         String(count),
         sanitizePdfText(formatMoney(rubTotal, 'RUB')),
         `+${sanitizePdfText(formatMoney(rubDaily, 'RUB'))}`,
-        sanitizePdfText(formatMoney(rubToday, 'RUB')),
+        `конец: ${sanitizePdfText(formatMoney(rubClosing, 'RUB'))}`,
         statusText,
         b.comment || b.url || '-'
       ],
@@ -703,7 +709,7 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
         '',
         '',
         '',
-        `конец: ${sanitizePdfText(formatMoney(rubClosing, 'RUB'))}`,
+        `на сегодня: ${sanitizePdfText(formatMoney(rubToday, 'RUB'))}`,
         '',
         ''
       ]
