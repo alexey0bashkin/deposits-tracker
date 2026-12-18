@@ -43,7 +43,12 @@ import { showPreloader, hidePreloader } from './ui/preloader.js';
 const SESSION_PIN_KEY = 'dt_session_pin';
 const PAGE_STORAGE_KEY = 'dt_active_page';
 const PERSON_STORAGE_KEY = 'dt_selected_person_id';
-const ALLOWED_PAGES = new Set(['dashboard', 'accounts', 'people', 'person', 'banks', 'history', 'calendar', 'settings']);
+const ALLOWED_PAGES = new Set([
+  'dashboard', 'accounts', 'people', 'person',
+  'banks', 'history', 'calendar', 'settings'
+]);
+
+const scrollByRoute = new Map();
 
 function loadSavedPage() {
   try {
@@ -73,6 +78,42 @@ function persistActiveRoute(nextPage, nextPersonId = null) {
       localStorage.removeItem(PERSON_STORAGE_KEY);
     }
   } catch {}
+}
+
+function getRouteKey(targetPage = page, targetPersonId = selectedPersonId) {
+  return targetPage === 'person' && targetPersonId
+    ? `person:${targetPersonId}`
+    : targetPage;
+}
+
+function getMainScrollEl() {
+  const main = document.querySelector('.main');
+  if (main && main.scrollHeight > main.clientHeight + 2) return main;
+  return null;
+}
+
+function saveCurrentScroll() {
+  const key = getRouteKey();
+  const main = getMainScrollEl();
+  const top = main
+    ? main.scrollTop
+    : Math.max(window.scrollY || 0, document.documentElement.scrollTop || 0);
+  scrollByRoute.set(key, top);
+}
+
+function applyScrollTop(top) {
+  const main = document.querySelector('.main');
+  if (main) main.scrollTop = top;
+  window.scrollTo(0, top);
+  document.documentElement.scrollTop = top;
+  document.body.scrollTop = top;
+}
+
+function restoreScrollForRoute(targetPage = page, targetPersonId = selectedPersonId, { resetToTop = true } = {}) {
+  const key = getRouteKey(targetPage, targetPersonId);
+  const targetTop = resetToTop ? 0 : (scrollByRoute.get(key) ?? 0);
+  applyScrollTop(targetTop);
+  requestAnimationFrame(() => applyScrollTop(targetTop));
 }
 
 function normalizeAlarmTime(raw) {
@@ -184,6 +225,7 @@ let data = null,
   calSortBy = 'dateAsc',
   viewMode = localStorage.getItem('dt_view_mode') === 'list' ? 'list' : 'cards',
   lockTimer = null,
+  pollTimer = null,
   lastActivity = Date.now(),
   hideBalances = localStorage.getItem('dt_hide_balances') === '1',
   isAuthenticating = false,
@@ -191,17 +233,32 @@ let data = null,
   isPullingCloud = false,
   isSyncingCloud = false,
   lastLocalSaveAt = 0,
-  lockKeyHandler = null;
+  lockKeyHandler = null,
+  globalInstalled = false,
+  swipeInstalled = false;
 
 let vaultWritePromise = Promise.resolve();
 let cloudSyncPromise = Promise.resolve();
+let calcCache = null;
 
-function setPage(nextPage, nextPersonId = undefined) {
+function invalidateCalcCache() {
+  calcCache = null;
+}
+
+function setPage(nextPage, nextPersonId = undefined, { resetScroll = true } = {}) {
+  const prevKey = getRouteKey();
+  saveCurrentScroll();
+
   page = ALLOWED_PAGES.has(nextPage) ? nextPage : 'dashboard';
   if (nextPersonId !== undefined) {
     selectedPersonId = nextPersonId;
   }
   persistActiveRoute(page, selectedPersonId);
+
+  const nextKey = getRouteKey();
+  if (resetScroll && nextKey !== prevKey) {
+    scrollByRoute.set(nextKey, 0);
+  }
 }
 
 function normalizeStateData(raw) {
@@ -285,7 +342,7 @@ function syncCloudNow() {
       isSyncingCloud = true;
       try {
         await pushCloudData(supabase, snapshot);
-        if (data && data.settings) {
+        if (data?.settings) {
           data.settings.updatedAt = syncStamp;
         }
       } finally {
@@ -299,11 +356,16 @@ function syncCloudNow() {
   return cloudSyncPromise;
 }
 
-async function flushPendingPersistence(timeoutMs = 2500) {
+async function flushPendingPersistence(timeoutMs = 2000) {
   await Promise.race([
     Promise.all([vaultWritePromise, cloudSyncPromise]),
     new Promise(resolve => setTimeout(resolve, timeoutMs))
   ]);
+}
+
+function dataFingerprint(d) {
+  const s = d?.settings || {};
+  return `${s.updatedAt || ''}|${(d?.accounts || []).length}|${(d?.transactions || []).length}|${(d?.banks || []).length}|${(d?.history || []).length}`;
 }
 
 async function pullCloudChanges(silent = true) {
@@ -321,17 +383,16 @@ async function pullCloudChanges(silent = true) {
     const remoteUpdatedAt = Date.parse(nextData?.settings?.updatedAt || 0) || 0;
 
     if (remoteUpdatedAt <= localUpdatedAt) return false;
+    if (dataFingerprint(nextData) === dataFingerprint(data)) return false;
 
-    if (JSON.stringify(nextData) !== JSON.stringify(data)) {
-      data = nextData;
-      if (password) {
-        await writeVaultQueued(structuredClone(data), password);
-      }
-      render();
-      if (!silent) toast('Данные обновлены из облака');
-      return true;
+    data = nextData;
+    invalidateCalcCache();
+    if (password) {
+      await writeVaultQueued(structuredClone(data), password);
     }
-    return false;
+    render();
+    if (!silent) toast('Данные обновлены из облака');
+    return true;
   } catch (err) {
     if (!silent) toast(err.message || 'Не удалось обновить данные из облака');
     return false;
@@ -349,6 +410,7 @@ function save() {
     if (!acc.updatedAt) acc.updatedAt = nowIso;
   }
   lastLocalSaveAt = Date.now();
+  invalidateCalcCache();
 
   const tasks = [];
   if (password) {
@@ -377,6 +439,7 @@ function log(accountId, type, before, after, comment = '') {
     snapshot: structuredClone(data.accounts.find(a => a.id === accountId) || {}),
     createdAt: new Date().toISOString()
   });
+  invalidateCalcCache();
 }
 
 function getProfileInfo() {
@@ -385,12 +448,7 @@ function getProfileInfo() {
   const initialSource = rawName || cloudUser?.email || 'П';
   const firstChar = Array.from(initialSource)[0]?.toUpperCase() || 'П';
   const color = data?.settings?.profile?.color || '#2563eb';
-  return {
-    rawName,
-    displayName,
-    initial: firstChar,
-    color
-  };
+  return { rawName, displayName, initial: firstChar, color };
 }
 
 async function handleCloudSignOut() {
@@ -403,6 +461,7 @@ async function handleCloudSignOut() {
     await signOutCloud(supabase);
     cloudUser = null;
     data = null;
+    invalidateCalcCache();
     isSessionUnlocked = false;
     modalStack = [];
     setSessionPin('');
@@ -521,34 +580,27 @@ function renderAuthScreen(initialMode = 'login') {
         if (mode === 'login') {
           const email = ($('#auth-email')?.value || '').trim();
           const pass = $('#auth-password')?.value || '';
-          if (!email || pass.length < 6) {
-            return toast('Введите email и пароль (минимум 6 символов)');
-          }
+          if (!email || pass.length < 6) return toast('Введите email и пароль (минимум 6 символов)');
           cloudUser = await signInEmail(supabase, email, pass);
           await afterAuthenticated();
         } else if (mode === 'signup') {
           const email = ($('#auth-email')?.value || '').trim();
           const pass = $('#auth-password')?.value || '';
           const fullName = ($('#auth-name')?.value || '').trim();
-          if (!email || pass.length < 6) {
-            return toast('Введите email и пароль (минимум 6 символов)');
-          }
+          if (!email || pass.length < 6) return toast('Введите email и пароль (минимум 6 символов)');
           const res = await signUpEmail(supabase, email, pass, fullName);
           cloudUser = res.user || null;
-
           if (!res.session) {
             toast('Аккаунт создан. Подтвердите email или войдите после отключения подтверждения');
             mode = 'login';
             paint();
             return;
           }
-
           await afterAuthenticated(fullName);
         } else if (mode === 'forgot') {
           const email = ($('#auth-email')?.value || '').trim();
           if (!email) return toast('Введите ваш email');
-          const redirectTo = `${location.origin}${location.pathname}`;
-          await sendPasswordRecovery(supabase, email, redirectTo);
+          await sendPasswordRecovery(supabase, email, `${location.origin}${location.pathname}`);
           toast('Письмо для восстановления пароля отправлено');
           mode = 'login';
           paint();
@@ -594,6 +646,7 @@ async function afterAuthenticated(initialName = '') {
 
   const loaded = await pullCloudData(supabase, localCandidate);
   data = normalizeStateData(loaded || localCandidate || {});
+  invalidateCalcCache();
 
   if (initialName && !data.settings?.profile?.name) {
     data.settings.profile = {
@@ -609,7 +662,6 @@ async function afterAuthenticated(initialName = '') {
   if (password) {
     await writeVaultQueued(structuredClone(data), password);
   }
-
   await pushCloudData(supabase, data);
 
   if (hasVault() && !unlockedBySessionPin && !isSessionUnlocked) {
@@ -632,9 +684,7 @@ function openProfileModal() {
     'Профиль',
     `
       <div class="profile-modal-preview">
-        <div class="profile-avatar-lg" id="profile-preview-avatar" style="background:${esc(profile.color)}">
-          ${esc(profile.initial)}
-        </div>
+        <div class="profile-avatar-lg" id="profile-preview-avatar" style="background:${esc(profile.color)}">${esc(profile.initial)}</div>
         <div class="profile-preview-text">
           <strong id="profile-preview-name">${esc(profile.displayName)}</strong>
           <small class="muted" id="profile-cloud-status">${cloudUser?.email ? `Аккаунт: ${esc(cloudUser.email)}` : 'Облачный аккаунт активен'}</small>
@@ -643,7 +693,7 @@ function openProfileModal() {
 
       <div class="form-grid">
         <label class="wide">Ваше имя
-          <input id="profile-name-input" name="name" maxlength="40" placeholder="" value="${esc(profile.rawName)}" autocomplete="name">
+          <input id="profile-name-input" name="name" maxlength="40" value="${esc(profile.rawName)}" autocomplete="name">
         </label>
 
         <div class="wide">
@@ -658,17 +708,13 @@ function openProfileModal() {
 
         <div class="wide" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border)">
           <label style="margin-bottom:8px;display:block">Пароль аккаунта</label>
-          <button type="button" id="profile-change-password-btn" style="width:100%;justify-content:center">
-            Сменить пароль аккаунта
-          </button>
+          <button type="button" id="profile-change-password-btn" style="width:100%;justify-content:center">Сменить пароль аккаунта</button>
         </div>
 
         <div class="wide" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border)">
           <label style="margin-bottom:8px;display:block">Облачная синхронизация</label>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button type="button" class="primary" id="profile-cloud-sync-btn" style="flex:1;justify-content:center">
-              Синхронизировать
-            </button>
+            <button type="button" class="primary" id="profile-cloud-sync-btn" style="flex:1;justify-content:center">Синхронизировать</button>
           </div>
           <div class="muted small" id="profile-sync-time" style="margin-top:6px">
             ${data?.settings?.updatedAt ? `Обновлено: ${esc(formatBackupDateTime(data.settings.updatedAt))}` : 'Автосинхронизация включена'}
@@ -678,18 +724,9 @@ function openProfileModal() {
         <div class="wide" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border)">
           <label style="margin-bottom:8px;display:block">Резервная копия JSON</label>
           <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
-            <button type="button" id="profile-pdf-btn" class="primary" style="grid-column:1 / -1;justify-content:center">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>
-              PDF-отчёт
-            </button>
-            <button type="button" id="profile-export-btn" style="justify-content:center">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              Выгрузить JSON
-            </button>
-            <button type="button" id="profile-import-btn" style="justify-content:center">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-              Загрузить JSON
-            </button>
+            <button type="button" id="profile-pdf-btn" class="primary" style="grid-column:1 / -1;justify-content:center">PDF-отчёт</button>
+            <button type="button" id="profile-export-btn" style="justify-content:center">Выгрузить JSON</button>
+            <button type="button" id="profile-import-btn" style="justify-content:center">Загрузить JSON</button>
           </div>
           <div class="muted small" style="margin-top:6px">
             ${lastBackup ? `Последний экспорт: ${esc(formatBackupDateTime(lastBackup))}` : 'Бэкап ещё не создавался'}
@@ -707,17 +744,13 @@ function openProfileModal() {
 
   const syncPreview = () => {
     const val = nameInput.value.trim();
-    const initial = (Array.from(val || 'П')[0] || 'П').toUpperCase();
-    previewAvatar.textContent = initial;
+    previewAvatar.textContent = (Array.from(val || 'П')[0] || 'П').toUpperCase();
     previewName.textContent = val || 'Профиль';
     previewAvatar.style.background = colorInput.value || '#2563eb';
   };
 
   nameInput.addEventListener('input', syncPreview);
-
-  $('#profile-pdf-btn').onclick = () => {
-    exportPDFReport(data);
-  };
+  $('#profile-pdf-btn').onclick = () => exportPDFReport(data);
 
   $$('[data-profile-color]').forEach(btn => {
     btn.onclick = () => {
@@ -728,9 +761,7 @@ function openProfileModal() {
     };
   });
 
-  $('#profile-change-password-btn').onclick = () => {
-    modals.openAccountPasswordModal();
-  };
+  $('#profile-change-password-btn').onclick = () => modals.openAccountPasswordModal();
 
   $('#profile-cloud-sync-btn').onclick = async () => {
     const btn = $('#profile-cloud-sync-btn');
@@ -740,15 +771,12 @@ function openProfileModal() {
       if (merged) {
         data = normalizeStateData(merged);
         data.settings.updatedAt = new Date().toISOString();
-        if (password) {
-          await writeVaultQueued(structuredClone(data), password);
-        }
+        invalidateCalcCache();
+        if (password) await writeVaultQueued(structuredClone(data), password);
       }
       await syncCloudNow();
       const timeEl = $('#profile-sync-time');
-      if (timeEl) {
-        timeEl.textContent = `Синхронизировано: ${formatBackupDateTime(data.settings.updatedAt)}`;
-      }
+      if (timeEl) timeEl.textContent = `Синхронизировано: ${formatBackupDateTime(data.settings.updatedAt)}`;
       toast('Данные синхронизированы с сервером');
     } catch (err) {
       toast(err.message || 'Ошибка синхронизации');
@@ -757,54 +785,33 @@ function openProfileModal() {
     }
   };
 
-  $('#profile-export-btn').onclick = () => {
-    exportAll();
-  };
-
+  $('#profile-export-btn').onclick = () => exportAll();
   $('#profile-import-btn').onclick = () => {
     openModal(
       'Загрузить JSON-файл',
       `
         <p class="muted" style="margin:0 0 12px;line-height:1.45">Выберите способ загрузки данных из JSON-файла:</p>
         <div style="display:flex;flex-direction:column;gap:8px">
-          <button type="button" class="primary" id="profile-import-replace-btn" style="width:100%;justify-content:center">
-            Заменить текущие данные
-          </button>
-          <button type="button" id="profile-import-merge-btn" style="width:100%;justify-content:center">
-            Объединить с текущими
-          </button>
+          <button type="button" class="primary" id="profile-import-replace-btn" style="width:100%;justify-content:center">Заменить текущие данные</button>
+          <button type="button" id="profile-import-merge-btn" style="width:100%;justify-content:center">Объединить с текущими</button>
         </div>
       `,
       'Закрыть'
     );
-
-    $('#profile-import-replace-btn').onclick = () => {
-      closeModal(true);
-      importFile('replace');
-    };
-    $('#profile-import-merge-btn').onclick = () => {
-      closeModal(true);
-      importFile('merge');
-    };
-    $('#modal-form').onsubmit = e => {
-      e.preventDefault();
-      closeModal();
-    };
+    $('#profile-import-replace-btn').onclick = () => { closeModal(true); importFile('replace'); };
+    $('#profile-import-merge-btn').onclick = () => { closeModal(true); importFile('merge'); };
+    $('#modal-form').onsubmit = e => { e.preventDefault(); closeModal(); };
   };
 
   $('#modal-form').onsubmit = async e => {
     e.preventDefault();
     const form = new FormData(e.target);
-    const name = String(form.get('name') || '').trim();
-    const color = String(form.get('color') || '#2563eb').trim();
-
     data.settings.profile = {
       ...(data.settings.profile || {}),
-      name,
-      color,
+      name: String(form.get('name') || '').trim(),
+      color: String(form.get('color') || '#2563eb').trim(),
       updatedAt: new Date().toISOString()
     };
-
     closeModal();
     await persist();
     toast('Профиль сохранён и синхронизирован');
@@ -826,28 +833,41 @@ function activeTaxLimit(year = new Date().getFullYear()) {
   return getAnnualTaxLimit(year, custom);
 }
 
+function ensureCalcCache() {
+  if (calcCache) return calcCache;
+  const map = new Map();
+  const active = [];
+  for (const a of data.accounts) {
+    map.set(a.id, calculateAccount(a, data.transactions));
+    if (a.status === 'active') active.push(a);
+  }
+  calcCache = { map, active };
+  return calcCache;
+}
+
 function accountCalc(a) {
-  return calculateAccount(a, data.transactions);
+  const cache = ensureCalcCache();
+  if (cache.map.has(a.id)) return cache.map.get(a.id);
+  const res = calculateAccount(a, data.transactions);
+  cache.map.set(a.id, res);
+  return res;
 }
 
 function activeAccounts() {
-  return data.accounts.filter(a => a.status === 'active');
+  return ensureCalcCache().active;
 }
 
 function generateAccountMeta(type, bankId, endDate, rate, ownerId = '') {
   const typeLabel = TYPE_NAMES[type] || 'Вклад';
   const bank = data.banks.find(b => b.id === bankId);
   const owner = (data.owners || []).find(o => o.id === ownerId);
-  const name = bank ? `${typeLabel} · ${bank.name}` : typeLabel;
-
   const tags = [typeLabel.toLowerCase()];
   if (owner?.name) tags.push(owner.name.toLowerCase());
   if (bank?.name) tags.push(bank.name.toLowerCase());
   if (endDate) tags.push(endDate.slice(0, 4));
   if (Number(rate) >= 18) tags.push('высокая ставка');
-
   return {
-    name,
+    name: bank ? `${typeLabel} · ${bank.name}` : typeLabel,
     tags: [...new Set(tags)].join(', ')
   };
 }
@@ -901,9 +921,9 @@ function collectAllCalendarEvents() {
 }
 
 function eventRecords() {
-  const now = today(),
-    limit = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
-    out = [];
+  const now = today();
+  const limit = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const out = [];
   for (const a of activeAccounts()) {
     if (a.endDate && a.endDate >= now && a.endDate <= limit) {
       out.push({ account: a, type: 'end_date', date: a.endDate, title: `Окончание: ${a.name}` });
@@ -917,8 +937,8 @@ function eventRecords() {
 
 function markCalendarOutdated(accountId) {
   for (const e of data.calendarEvents.filter(x => x.accountId === accountId && x.status === 'active')) {
-    const a = data.accounts.find(x => x.id === accountId),
-      date = e.type === 'end_date' ? a?.endDate : a?.nextInterestDate;
+    const a = data.accounts.find(x => x.id === accountId);
+    const date = e.type === 'end_date' ? a?.endDate : a?.nextInterestDate;
     if (date !== e.date) e.status = 'outdated';
   }
 }
@@ -945,7 +965,7 @@ function openModal(title, body, submitLabel = 'Сохранить', onRestore = 
     </div>
   `;
   modalStack.push({ html, onRestore });
-  render();
+  render({ preserveScroll: true });
 }
 
 function replaceTopModal() {
@@ -955,7 +975,7 @@ function replaceTopModal() {
 function closeModal(all = false) {
   if (all) {
     modalStack = [];
-    render();
+    render({ preserveScroll: true });
     return;
   }
   modalStack.pop();
@@ -965,7 +985,7 @@ function closeModal(all = false) {
     prev.onRestore();
     return;
   }
-  render();
+  render({ preserveScroll: true });
 }
 
 function confirmModal({ title, message, details = '', confirmLabel = 'Подтвердить', danger = false, onConfirm }) {
@@ -977,13 +997,11 @@ function confirmModal({ title, message, details = '', confirmLabel = 'Подтв
     `,
     confirmLabel
   );
-
   const submitBtn = $('#modal-form button[type="submit"]');
   if (danger && submitBtn) {
     submitBtn.classList.remove('primary');
     submitBtn.classList.add('danger');
   }
-
   $('#modal-form').onsubmit = async e => {
     e.preventDefault();
     closeModal();
@@ -1008,6 +1026,7 @@ function deleteAccountById(id, { closeAllModals = false } = {}) {
       data.transactions = (data.transactions || []).filter(t => t.accountId !== id);
       data.history = (data.history || []).filter(h => h.accountId !== id);
       data.calendarEvents = (data.calendarEvents || []).filter(ev => ev.accountId !== id);
+      invalidateCalcCache();
       if (closeAllModals) closeModal(true);
       await persist();
       toast('Вклад удалён');
@@ -1018,47 +1037,16 @@ function deleteAccountById(id, { closeAllModals = false } = {}) {
 function getContext() {
   const activePerson = (data?.owners || []).find(o => o.id === selectedPersonId) || data?.owners?.[0] || null;
   return {
-    data,
-    supabase,
-    cloudUser,
+    data, supabase, cloudUser,
     profile: getProfileInfo(),
-    hideBalances,
-    viewMode,
-    filterType,
-    filterOwner,
-    searchTerm,
-    sortBy,
-    bankSearchTerm,
-    bankSortBy,
-    peopleSearchTerm,
-    peopleFilterStatus,
-    peopleSortBy,
-    historySearchTerm,
-    historyFilterType,
-    historySortBy,
+    hideBalances, viewMode, filterType, filterOwner, searchTerm, sortBy,
+    bankSearchTerm, bankSortBy, peopleSearchTerm, peopleFilterStatus, peopleSortBy,
+    historySearchTerm, historyFilterType, historySortBy,
     selectedPersonId: activePerson?.id || null,
-    calMonth,
-    calSelectedDate,
-    calSearchTerm,
-    calFilterType,
-    calFilterBank,
-    calSortBy,
-    save,
-    log,
-    persist,
-    render,
-    bankName,
-    ownerName,
-    activeTaxLimit,
-    accountCalc,
-    activeAccounts,
-    generateAccountMeta,
-    collectAllCalendarEvents,
-    eventRecords,
-    markCalendarOutdated,
-    openModal,
-    closeModal,
-    openProfileModal,
+    calMonth, calSelectedDate, calSearchTerm, calFilterType, calFilterBank, calSortBy,
+    save, log, persist, render, bankName, ownerName, activeTaxLimit,
+    accountCalc, activeAccounts, generateAccountMeta, collectAllCalendarEvents,
+    eventRecords, markCalendarOutdated, openModal, closeModal, openProfileModal,
     signOut: handleCloudSignOut
   };
 }
@@ -1067,59 +1055,52 @@ const modals = createModalController({
   get data() { return data; },
   get supabase() { return supabase; },
   get hideBalances() { return hideBalances; },
-  save,
-  persist,
-  log,
-  render,
-  bankName,
-  ownerName,
-  accountCalc,
-  generateAccountMeta,
-  markCalendarOutdated,
-  openModal,
-  closeModal,
-  replaceTopModal
+  save, persist, log, render, bankName, ownerName,
+  accountCalc, generateAccountMeta, markCalendarOutdated,
+  openModal, closeModal, replaceTopModal
 });
 
-function render() {
+const HEADER_META = {
+  dashboard: { title: 'Обзор', eyebrow: 'Сводка портфеля' },
+  accounts: { title: 'Счета и вклады', eyebrow: 'Управление активами' },
+  people: { title: 'Люди', eyebrow: 'Владельцы и лимиты' },
+  person: { title: 'Человек', eyebrow: 'Профиль пользователя' },
+  banks: { title: 'Банки', eyebrow: 'Страхование и лимиты' },
+  history: { title: 'История', eyebrow: 'Хронология событий' },
+  calendar: { title: 'Календарь', eyebrow: 'Напоминания и даты' },
+  settings: { title: 'Настройки', eyebrow: 'Параметры и защита' }
+};
+
+const VIEWS = {
+  dashboard: dashboardView,
+  accounts: accountsView,
+  people: peopleView,
+  person: personDetailView,
+  banks: banksView,
+  history: historyView,
+  calendar: calendarView,
+  settings: settingsView
+};
+
+function render({ preserveScroll = false } = {}) {
   if (!data) return;
   hidePreloader();
   data = normalizeStateData(data);
   const app = $('#app');
 
   if (page === 'person' && (!selectedPersonId || !(data.owners || []).some(o => o.id === selectedPersonId))) {
-    setPage('people', null);
+    setPage('people', null, { resetScroll: true });
   }
 
   const activePersonObj = (data.owners || []).find(o => o.id === selectedPersonId) || data.owners?.[0] || null;
-
-  const headerMeta = {
-    dashboard: { title: 'Обзор', eyebrow: 'Сводка портфеля' },
-    accounts: { title: 'Счета и вклады', eyebrow: 'Управление активами' },
-    people: { title: 'Люди', eyebrow: 'Владельцы и лимиты' },
-    person: { title: activePersonObj?.name || 'Человек', eyebrow: 'Профиль пользователя' },
-    banks: { title: 'Банки', eyebrow: 'Страхование и лимиты' },
-    history: { title: 'История', eyebrow: 'Хронология событий' },
-    calendar: { title: 'Календарь', eyebrow: 'Напоминания и даты' },
-    settings: { title: 'Настройки', eyebrow: 'Параметры и защита' }
-  };
-
-  const views = {
-    dashboard: dashboardView,
-    accounts: accountsView,
-    people: peopleView,
-    person: personDetailView,
-    banks: banksView,
-    history: historyView,
-    calendar: calendarView,
-    settings: settingsView
-  };
+  const currentMeta = page === 'person'
+    ? { title: activePersonObj?.name || 'Человек', eyebrow: 'Профиль пользователя' }
+    : (HEADER_META[page] || HEADER_META.dashboard);
 
   const nowDate = new Date();
   const weekday = new Intl.DateTimeFormat('ru-RU', { weekday: 'short' }).format(nowDate);
   const dayMonth = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' }).format(nowDate);
   const todayFormatted = `${weekday[0].toUpperCase()}${weekday.slice(1)}, ${dayMonth}`;
-  const currentMeta = headerMeta[page] || headerMeta.dashboard;
   const profile = getProfileInfo();
   const ctx = getContext();
 
@@ -1134,9 +1115,8 @@ function render() {
     `)
     .join('');
 
-  const mobileNavItems = navItems;
-  const mobileActiveIdx = Math.max(0, mobileNavItems.findIndex(([id]) => id === navPageForActive));
-  const mobileNavHTML = mobileNavItems
+  const mobileActiveIdx = Math.max(0, navItems.findIndex(([id]) => id === navPageForActive));
+  const mobileNavHTML = navItems
     .map(([id, icon, label]) => `
       <button type="button" data-page="${id}" class="${navPageForActive === id ? 'active' : ''}">
         <span class="m-icon">${icon}</span>
@@ -1145,7 +1125,7 @@ function render() {
     `)
     .join('');
 
-  const viewHTML = (views[page] || dashboardView)(ctx);
+  const viewHTML = (VIEWS[page] || dashboardView)(ctx);
 
   app.innerHTML = `
     <div class="shell">
@@ -1157,9 +1137,7 @@ function render() {
             <small>личные накопления</small>
           </div>
         </div>
-
         <nav class="nav">${sidebarNavHTML}</nav>
-
         <button type="button" class="sidebar-profile-btn" data-action="open-profile" title="Открыть профиль">
           <span class="profile-avatar" style="background:${esc(profile.color)}">${esc(profile.initial)}</span>
           <span class="sidebar-profile-meta">
@@ -1189,15 +1167,12 @@ function render() {
             </div>
           </div>
         </header>
-
-        <section class="content" style="min-width:0">
-          ${viewHTML}
-        </section>
+        <section class="content" style="min-width:0">${viewHTML}</section>
       </main>
     </div>
 
     <nav class="mobile-nav" aria-label="Навигация">
-      <div class="mobile-nav-pill" id="mobile-nav-pill" style="--tab-count:${mobileNavItems.length};--active-idx:${mobileActiveIdx}">
+      <div class="mobile-nav-pill" id="mobile-nav-pill" style="--tab-count:${navItems.length};--active-idx:${mobileActiveIdx}">
         <div class="mobile-nav-indicator" id="mobile-nav-indicator" aria-hidden="true"></div>
         ${mobileNavHTML}
       </div>
@@ -1205,6 +1180,10 @@ function render() {
 
     ${modalStack.length ? modalStack[modalStack.length - 1].html : ''}
   `;
+
+  if (!preserveScroll) {
+    restoreScrollForRoute(page, selectedPersonId, { resetToTop: false });
+  }
 
   wire();
 }
@@ -1214,16 +1193,13 @@ function bindMobileNavSlider() {
   const indicator = $('#mobile-nav-indicator');
   if (!pill || !indicator) return;
 
-  const mobileNavItems = navItems;
   const buttons = $$('button[data-page]', pill);
   const count = buttons.length;
   if (!count) return;
 
-  let dragging = false;
-  let moved = false;
-  let startX = 0;
+  let dragging = false, moved = false, startX = 0;
   const navPageForActive = page === 'person' ? 'people' : page;
-  let previewIdx = Math.max(0, mobileNavItems.findIndex(([id]) => id === navPageForActive));
+  let previewIdx = Math.max(0, navItems.findIndex(([id]) => id === navPageForActive));
 
   const getIndexFromClientX = clientX => {
     const rect = pill.getBoundingClientRect();
@@ -1236,12 +1212,9 @@ function bindMobileNavSlider() {
     const rect = pill.getBoundingClientRect();
     const innerWidth = rect.width - 8;
     const tabW = innerWidth / count;
-    const rawOffset = clientX - rect.left - 4 - tabW / 2;
-    const clampedOffset = Math.max(0, Math.min(innerWidth - tabW, rawOffset));
-
+    const clampedOffset = Math.max(0, Math.min(innerWidth - tabW, clientX - rect.left - 4 - tabW / 2));
     indicator.style.transition = 'none';
     indicator.style.transform = `translateX(${clampedOffset}px) scale(1.04)`;
-
     buttons.forEach((btn, i) => btn.classList.toggle('active', i === idx));
   };
 
@@ -1256,11 +1229,8 @@ function bindMobileNavSlider() {
 
   pill.addEventListener('pointermove', e => {
     if (!dragging) return;
-    if (!moved && Math.abs(e.clientX - startX) > 6) {
-      moved = true;
-    }
+    if (!moved && Math.abs(e.clientX - startX) > 6) moved = true;
     if (!moved) return;
-
     const idx = getIndexFromClientX(e.clientX);
     if (idx !== previewIdx) {
       previewIdx = idx;
@@ -1275,15 +1245,14 @@ function bindMobileNavSlider() {
     pill.classList.remove('is-dragging');
     indicator.style.transition = '';
     indicator.style.transform = '';
-
     if (moved) {
-      const targetPage = mobileNavItems[previewIdx]?.[0];
+      const targetPage = navItems[previewIdx]?.[0];
       if (targetPage && targetPage !== page) {
         modalStack = [];
-        setPage(targetPage);
+        setPage(targetPage, undefined, { resetScroll: true });
         render();
       } else {
-        const currentIdx = Math.max(0, mobileNavItems.findIndex(([id]) => id === navPageForActive));
+        const currentIdx = Math.max(0, navItems.findIndex(([id]) => id === navPageForActive));
         buttons.forEach((btn, i) => btn.classList.toggle('active', i === currentIdx));
       }
     }
@@ -1294,12 +1263,10 @@ function bindMobileNavSlider() {
 }
 
 function wire() {
-  $$('[data-alarm-day]').forEach(btn => {
-    btn.onclick = () => btn.classList.toggle('active');
-  });
+  $$('[data-alarm-day]').forEach(btn => (btn.onclick = () => btn.classList.toggle('active')));
   $$('[data-page]').forEach(b => (b.onclick = () => {
     modalStack = [];
-    setPage(b.dataset.page);
+    setPage(b.dataset.page, undefined, { resetScroll: true });
     render();
   }));
   $$('[data-action]').forEach(b => (b.onclick = e => {
@@ -1311,13 +1278,13 @@ function wire() {
     if (mode === 'cards' || mode === 'list') {
       viewMode = mode;
       localStorage.setItem('dt_view_mode', viewMode);
-      render();
+      render({ preserveScroll: true });
     }
   }));
   $$('[data-open-person]').forEach(el => (el.onclick = e => {
     if (e.target.closest('button, a')) return;
     modalStack = [];
-    setPage('person', el.dataset.openPerson);
+    setPage('person', el.dataset.openPerson, { resetScroll: true });
     render();
   }));
   $$('[data-edit-person]').forEach(b => (b.onclick = e => {
@@ -1330,14 +1297,10 @@ function wire() {
     const id = b.dataset.deletePerson;
     const personObj = (data.owners || []).find(x => x.id === id);
     if (!personObj) return;
-
-    if ((data.owners || []).length <= 1) {
-      return toast('Нельзя удалить единственного владельца счетов.');
-    }
+    if ((data.owners || []).length <= 1) return toast('Нельзя удалить единственного владельца счетов.');
     if (data.accounts.some(a => (a.ownerId || 'default_owner') === id)) {
       return toast('К человеку привязаны счета. Сначала перенесите их на другого владельца.');
     }
-
     confirmModal({
       title: 'Удалить человека?',
       message: `Владелец «${personObj.name}» будет удалён из списка.`,
@@ -1345,12 +1308,8 @@ function wire() {
       danger: true,
       onConfirm: async () => {
         data.owners = data.owners.filter(x => x.id !== id);
-        if (selectedPersonId === id) {
-          selectedPersonId = data.owners[0]?.id || null;
-        }
-        if (page === 'person') {
-          setPage('people', null);
-        }
+        if (selectedPersonId === id) selectedPersonId = data.owners[0]?.id || null;
+        if (page === 'person') setPage('people', null, { resetScroll: true });
         await persist();
         toast('Человек удалён');
       }
@@ -1405,9 +1364,7 @@ function wire() {
     const id = b.dataset.deleteBank;
     const bankObj = data.banks.find(x => x.id === id);
     if (!bankObj) return;
-    if (data.accounts.some(a => a.bankId === id)) {
-      return toast('К банку привязаны счета. Сначала перенесите их.');
-    }
+    if (data.accounts.some(a => a.bankId === id)) return toast('К банку привязаны счета. Сначала перенесите их.');
     confirmModal({
       title: 'Удалить банк?',
       message: `Банк «${bankObj.name}» будет удалён из списка.`,
@@ -1432,7 +1389,7 @@ function wire() {
   $$('[data-cal-date]').forEach(b => (b.onclick = () => {
     const clicked = b.dataset.calDate;
     calSelectedDate = calSelectedDate === clicked ? null : clicked;
-    render();
+    render({ preserveScroll: true });
   }));
   $$('[data-cal-nav]').forEach(b => (b.onclick = () => {
     const dir = b.dataset.calNav;
@@ -1447,69 +1404,49 @@ function wire() {
       calMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       calSelectedDate = null;
     }
-    render();
+    render({ preserveScroll: true });
   }));
 
-  if ($('#search')) {
-    $('#search').oninput = e => {
-      searchTerm = e.target.value;
+  const bindSearch = (selector, setter) => {
+    const el = $(selector);
+    if (!el) return;
+    el.oninput = e => {
+      setter(e.target.value);
       const pos = e.target.selectionStart;
-      render();
-      $('#search')?.focus();
-      $('#search')?.setSelectionRange(pos, pos);
+      render({ preserveScroll: true });
+      const next = $(selector);
+      if (next) {
+        next.focus();
+        next.setSelectionRange(pos, pos);
+      }
     };
-  }
-  if ($('#bank-search')) {
-    $('#bank-search').oninput = e => {
-      bankSearchTerm = e.target.value;
-      const pos = e.target.selectionStart;
-      render();
-      $('#bank-search')?.focus();
-      $('#bank-search')?.setSelectionRange(pos, pos);
-    };
-  }
-  if ($('#people-search')) {
-    $('#people-search').oninput = e => {
-      peopleSearchTerm = e.target.value;
-      const pos = e.target.selectionStart;
-      render();
-      $('#people-search')?.focus();
-      $('#people-search')?.setSelectionRange(pos, pos);
-    };
-  }
-  if ($('#history-search')) {
-    $('#history-search').oninput = e => {
-      historySearchTerm = e.target.value;
-      const pos = e.target.selectionStart;
-      render();
-      $('#history-search')?.focus();
-      $('#history-search')?.setSelectionRange(pos, pos);
-    };
-  }
-  if ($('#cal-search')) {
-    $('#cal-search').oninput = e => {
-      calSearchTerm = e.target.value;
-      const pos = e.target.selectionStart;
-      render();
-      $('#cal-search')?.focus();
-      $('#cal-search')?.setSelectionRange(pos, pos);
-    };
-  }
+  };
+
+  bindSearch('#search', v => { searchTerm = v; });
+  bindSearch('#bank-search', v => { bankSearchTerm = v; });
+  bindSearch('#people-search', v => { peopleSearchTerm = v; });
+  bindSearch('#history-search', v => { historySearchTerm = v; });
+  bindSearch('#cal-search', v => { calSearchTerm = v; });
 
   enhanceSelects();
   bindMobileNavSlider();
 
-  if ($('#owner-filter')) $('#owner-filter').onchange = e => { filterOwner = e.target.value; render(); };
-  if ($('#type-filter')) $('#type-filter').onchange = e => { filterType = e.target.value; render(); };
-  if ($('#sort')) $('#sort').onchange = e => { sortBy = e.target.value; render(); };
-  if ($('#bank-sort')) $('#bank-sort').onchange = e => { bankSortBy = e.target.value; render(); };
-  if ($('#people-filter')) $('#people-filter').onchange = e => { peopleFilterStatus = e.target.value; render(); };
-  if ($('#people-sort')) $('#people-sort').onchange = e => { peopleSortBy = e.target.value; render(); };
-  if ($('#history-type-filter')) $('#history-type-filter').onchange = e => { historyFilterType = e.target.value; render(); };
-  if ($('#history-sort')) $('#history-sort').onchange = e => { historySortBy = e.target.value; render(); };
-  if ($('#cal-type-filter')) $('#cal-type-filter').onchange = e => { calFilterType = e.target.value; render(); };
-  if ($('#cal-bank-filter')) $('#cal-bank-filter').onchange = e => { calFilterBank = e.target.value; render(); };
-  if ($('#cal-sort')) $('#cal-sort').onchange = e => { calSortBy = e.target.value; render(); };
+  const bindSelect = (selector, setter) => {
+    const el = $(selector);
+    if (el) el.onchange = e => { setter(e.target.value); render({ preserveScroll: true }); };
+  };
+
+  bindSelect('#owner-filter', v => { filterOwner = v; });
+  bindSelect('#type-filter', v => { filterType = v; });
+  bindSelect('#sort', v => { sortBy = v; });
+  bindSelect('#bank-sort', v => { bankSortBy = v; });
+  bindSelect('#people-filter', v => { peopleFilterStatus = v; });
+  bindSelect('#people-sort', v => { peopleSortBy = v; });
+  bindSelect('#history-type-filter', v => { historyFilterType = v; });
+  bindSelect('#history-sort', v => { historySortBy = v; });
+  bindSelect('#cal-type-filter', v => { calFilterType = v; });
+  bindSelect('#cal-bank-filter', v => { calFilterBank = v; });
+  bindSelect('#cal-sort', v => { calSortBy = v; });
 
   const back = $('#modal-backdrop');
   if (back) {
@@ -1523,19 +1460,12 @@ async function exportAll() {
   const pad = n => String(n).padStart(2, '0');
   const datePart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const timePart = `${pad(now.getHours())}-${pad(now.getMinutes())}`;
-
   const rawName = String(data?.settings?.profile?.name || '').trim();
   const profileSlug = (rawName || 'profile')
-    .toLowerCase()
-    .replace(/ё/g, 'е')
-    .replace(/[^a-z0-9а-я]+/gi, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40) || 'profile';
+    .toLowerCase().replace(/ё/g, 'е').replace(/[^a-z0-9а-я]+/gi, '-')
+    .replace(/^-+|-+$/g, '').slice(0, 40) || 'profile';
 
-  const fileName = `capital-${profileSlug}-${datePart}_${timePart}.json`;
-
-  downloadJSON(makeBackup(data), fileName);
-
+  downloadJSON(makeBackup(data), `capital-${profileSlug}-${datePart}_${timePart}.json`);
   data.settings.lastBackupAt = now.toISOString();
   data.settings.backupLog ??= [];
   data.settings.backupLog.unshift({
@@ -1558,7 +1488,6 @@ function importFile(mode) {
       const parsed = validateBackup(JSON.parse(await file.text()));
       const isReplace = mode === 'replace';
       const meta = extractBackupMeta(parsed, file.name);
-
       confirmModal({
         title: isReplace ? 'Заменить данные из файла?' : 'Объединить данные из файла?',
         message: isReplace
@@ -1569,6 +1498,7 @@ function importFile(mode) {
         danger: isReplace,
         onConfirm: async () => {
           data = normalizeStateData(isReplace ? { ...blankData(), ...parsed.data } : mergeData(data, parsed.data));
+          invalidateCalcCache();
           await persist();
           toast('Импорт завершён');
         }
@@ -1581,49 +1511,29 @@ function importFile(mode) {
 }
 
 async function calendarExport(accountId, type, updateId = null, cancel = false) {
-  const a = data.accounts.find(x => x.id === accountId),
-    old = updateId ? data.calendarEvents.find(x => x.id === updateId) : null;
+  const a = data.accounts.find(x => x.id === accountId);
+  const old = updateId ? data.calendarEvents.find(x => x.id === updateId) : null;
   if (!a && !old) return;
   const date = cancel ? old?.date : (type === 'end_date' ? a?.endDate : a?.nextInterestDate) || old?.date;
   if (!date) return toast('Для этого события не указана дата');
-  const uidValue = old?.uid || `${accountId}-${type}-${uid()}`,
-    seq = old ? (old.sequence || 0) + 1 : 0,
-    details = data.settings.calendar?.includeDetails,
-    alarmDays = data.settings.calendar?.alarmDays || [14, 7, 1],
-    alarmTime = normalizeAlarmTime(data.settings.calendar?.alarmTime),
-    title = old?.title || (type === 'end_date' ? 'Окончание срока вклада' : 'Выплата процентов');
+  const uidValue = old?.uid || `${accountId}-${type}-${uid()}`;
+  const seq = old ? (old.sequence || 0) + 1 : 0;
+  const details = data.settings.calendar?.includeDetails;
+  const alarmDays = data.settings.calendar?.alarmDays || [14, 7, 1];
+  const alarmTime = normalizeAlarmTime(data.settings.calendar?.alarmTime);
+  const title = old?.title || (type === 'end_date' ? 'Окончание срока вклада' : 'Выплата процентов');
   const content = makeICS({
     uid: uidValue,
     title: details ? `${title}: ${a?.name || ''} (${bankName(a?.bankId)})` : title,
     date,
     description: details ? `Владелец: ${ownerName(a?.ownerId)} · Сумма: ${formatMoney(accountCalc(a).principalBalance, a.currency)}; ставка: ${a.rate}% · Напоминание: ${alarmTime} МСК` : '',
-    alarmDays,
-    alarmTime,
-    sequence: seq,
-    cancelled: cancel
+    alarmDays, alarmTime, sequence: seq, cancelled: cancel
   });
   downloadICS(content, `${type}-${date}.ics`);
   if (old) {
-    old.sequence = seq;
-    old.status = cancel ? 'deleted' : 'active';
-    old.date = date;
-    old.icsContent = content;
-    old.exportedAt = new Date().toISOString();
+    Object.assign(old, { sequence: seq, status: cancel ? 'deleted' : 'active', date, icsContent: content, exportedAt: new Date().toISOString() });
   } else {
-    data.calendarEvents.push({
-      id: uid(),
-      accountId,
-      type,
-      title,
-      date,
-      alarmDays,
-      alarmTime,
-      uid: uidValue,
-      icsContent: content,
-      sequence: seq,
-      status: 'active',
-      exportedAt: new Date().toISOString()
-    });
+    data.calendarEvents.push({ id: uid(), accountId, type, title, date, alarmDays, alarmTime, uid: uidValue, icsContent: content, sequence: seq, status: 'active', exportedAt: new Date().toISOString() });
   }
   await persist();
   toast(cancel ? 'Файл отмены создан' : `Файл .ics создан (напоминания в ${alarmTime} МСК)`);
@@ -1637,12 +1547,9 @@ function exportICSAll() {
   let combined = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Capital Tracker//RU\r\nCALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\n';
   for (const x of items) {
     const content = makeICS({
-      uid: x.uid,
-      title: x.title,
-      date: x.date,
+      uid: x.uid, title: x.title, date: x.date,
       description: `${x.typeLabel} · ${x.ownerName} · Сумма: ${x.amountText} · Ставка: ${x.rate}% · Напоминание: ${alarmTime} МСК`,
-      alarmDays,
-      alarmTime
+      alarmDays, alarmTime
     });
     combined += content.split('\r\n').slice(5, -2).join('\r\n') + '\r\n';
   }
@@ -1657,14 +1564,14 @@ function exportCSV() {
     const c = accountCalc(a);
     rows.push([a.name, ownerName(a.ownerId), bankName(a.bankId), a.type, (c.principalBalance / 100).toFixed(2), a.currency, a.rate, a.startDate, a.endDate || '', (c.netProfit / 100).toFixed(2), a.status]);
   }
-  const csv = '\ufeff' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n'),
-    blob = new Blob([csv], { type: 'text/csv;charset=utf-8' }),
-    url = URL.createObjectURL(blob),
-    a = document.createElement('a');
+  const csv = '\ufeff' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
   a.href = url;
   a.download = `capital-${today()}.csv`;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function action(act, id, el = null) {
@@ -1684,7 +1591,7 @@ async function action(act, id, el = null) {
     case 'toggle-hide':
       hideBalances = !hideBalances;
       localStorage.setItem('dt_hide_balances', hideBalances ? '1' : '0');
-      render();
+      render({ preserveScroll: true });
       break;
     case 'quick-deposit': {
       const active = activeAccounts();
@@ -1692,13 +1599,7 @@ async function action(act, id, el = null) {
       if (active.length === 1) return modals.openTransactionForm(active[0].id, 'deposit');
       openModal(
         'Выберите счёт для пополнения',
-        `<div class="form-grid">
-          <label class="wide">Счёт или вклад
-            <select name="accId">
-              ${active.map(a => `<option value="${a.id}">${esc(a.name)} · ${esc(ownerName(a.ownerId))} (${esc(bankName(a.bankId))}) — ${formatMoney(accountCalc(a).principalBalance, a.currency)}</option>`).join('')}
-            </select>
-          </label>
-        </div>`,
+        `<div class="form-grid"><label class="wide">Счёт или вклад<select name="accId">${active.map(a => `<option value="${a.id}">${esc(a.name)} · ${esc(ownerName(a.ownerId))} (${esc(bankName(a.bankId))}) — ${formatMoney(accountCalc(a).principalBalance, a.currency)}</option>`).join('')}</select></label></div>`,
         'Далее'
       );
       $('#modal-form').onsubmit = e => {
@@ -1731,6 +1632,7 @@ async function action(act, id, el = null) {
       if (!a) break;
       a.status = 'archived';
       a.updatedAt = new Date().toISOString();
+      invalidateCalcCache();
       log(id, 'edit', accountCalc(a).principalBalance, accountCalc(a).principalBalance, 'Счёт архивирован');
       closeModal();
       await persist();
@@ -1742,6 +1644,7 @@ async function action(act, id, el = null) {
       if (!a) break;
       a.status = 'active';
       a.updatedAt = new Date().toISOString();
+      invalidateCalcCache();
       closeModal();
       await persist();
       toast('Счёт восстановлен');
@@ -1759,6 +1662,7 @@ async function action(act, id, el = null) {
           a.status = 'closed';
           a.closedAt = today();
           a.updatedAt = new Date().toISOString();
+          invalidateCalcCache();
           log(id, 'close', accountCalc(a).principalBalance, accountCalc(a).principalBalance, 'Счёт закрыт');
           closeModal();
           await persist();
@@ -1767,25 +1671,19 @@ async function action(act, id, el = null) {
       });
       break;
     }
-    case 'delete-account': {
+    case 'delete-account':
       deleteAccountById(id, { closeAllModals: true });
       break;
-    }
     case 'lock':
+      saveCurrentScroll();
       isSessionUnlocked = false;
       setSessionPin('');
       await save();
       lockScreen(false);
       break;
-    case 'change-password':
-      changePassword();
-      break;
-    case 'toggle-biometric':
-      toggleBiometric();
-      break;
-    case 'notifications':
-      requestNotifications();
-      break;
+    case 'change-password': changePassword(); break;
+    case 'toggle-biometric': toggleBiometric(); break;
+    case 'notifications': requestNotifications(); break;
     case 'reset':
       confirmModal({
         title: 'Сбросить все данные?',
@@ -1797,10 +1695,9 @@ async function action(act, id, el = null) {
           const fresh = normalizeStateData(blankData());
           fresh.onboarded = true;
           data = fresh;
+          invalidateCalcCache();
           lastLocalSaveAt = Date.now();
-          if (password) {
-            await writeVaultQueued(structuredClone(data), password);
-          }
+          if (password) await writeVaultQueued(structuredClone(data), password);
           await syncCloudNow();
           render();
           toast('Данные очищены');
@@ -1819,20 +1716,18 @@ function detachLockKeys() {
 
 async function setup() {
   detachLockKeys();
-
   try {
     cloudUser = await getSessionUser(supabase);
   } catch {
     cloudUser = null;
   }
-
   if (!cloudUser) {
     data = null;
+    invalidateCalcCache();
     isSessionUnlocked = false;
     renderAuthScreen('login');
     return;
   }
-
   await afterAuthenticated();
 }
 
@@ -1848,6 +1743,7 @@ function lockScreen(autoBio = false) {
   const savedData = data ? structuredClone(data) : null;
   password = '';
   data = null;
+  invalidateCalcCache();
 
   const bioReady = hasBiometrics() && hasVault();
   const savedLen = Number(localStorage.getItem('dt_pin_len')) || 4;
@@ -1869,9 +1765,7 @@ function lockScreen(autoBio = false) {
           <button type="button" class="primary" id="pin-resume-btn" style="width:100%;justify-content:center">Продолжить работу</button>
         </div>`}
         <div class="pin-submit-row" style="margin-top:14px">
-          <button type="button" class="ghost" id="lock-signout-btn" style="font-size:13px">
-            Выйти из аккаунта
-          </button>
+          <button type="button" class="ghost" id="lock-signout-btn" style="font-size:13px">Выйти из аккаунта</button>
         </div>
       </div>
     </div>
@@ -1882,9 +1776,13 @@ function lockScreen(autoBio = false) {
   if ($('#pin-resume-btn')) {
     $('#pin-resume-btn').onclick = async () => {
       data = normalizeStateData(savedData || blankData());
+      invalidateCalcCache();
       try {
         const remote = await pullCloudData(supabase, data);
-        if (remote) data = normalizeStateData(remote);
+        if (remote) {
+          data = normalizeStateData(remote);
+          invalidateCalcCache();
+        }
       } catch {}
       isSessionUnlocked = true;
       render();
@@ -1918,6 +1816,7 @@ function lockScreen(autoBio = false) {
         if (cloudMerged) merged = normalizeStateData(cloudMerged);
       } catch {}
       data = merged;
+      invalidateCalcCache();
       password = pinToTry;
       isSessionUnlocked = true;
       lastActivity = Date.now();
@@ -1930,11 +1829,7 @@ function lockScreen(autoBio = false) {
       setSessionPin('');
       dotsEl.classList.add('error');
       toast('Неверный PIN-код');
-      setTimeout(() => {
-        dotsEl.classList.remove('error');
-        entered = '';
-        updateUI();
-      }, 380);
+      setTimeout(() => { dotsEl.classList.remove('error'); entered = ''; updateUI(); }, 380);
     }
   };
 
@@ -1950,6 +1845,7 @@ function lockScreen(autoBio = false) {
         if (cloudMerged) merged = normalizeStateData(cloudMerged);
       } catch {}
       data = merged;
+      invalidateCalcCache();
       password = res.password;
       isSessionUnlocked = true;
       lastActivity = Date.now();
@@ -2017,6 +1913,7 @@ function scheduleLock() {
   if (mins <= 0) return;
   lockTimer = setTimeout(() => {
     if (data && cloudUser) {
+      saveCurrentScroll();
       isSessionUnlocked = false;
       setSessionPin('');
       save();
@@ -2056,14 +1953,10 @@ function changePassword() {
     await writeVaultQueued(structuredClone(data), password);
     if (hasBiometrics()) {
       isAuthenticating = true;
-      try {
-        await enableBiometrics(password);
-      } catch {
+      try { await enableBiometrics(password); } catch {
         disableBiometrics();
         toast('PIN-код изменён, но Face ID отключён — включите его заново в настройках');
-      } finally {
-        isAuthenticating = false;
-      }
+      } finally { isAuthenticating = false; }
     }
     closeModal();
     toast('PIN-код изменён');
@@ -2071,25 +1964,21 @@ function changePassword() {
 }
 
 async function toggleBiometric() {
-  if (!password) {
-    return toast('Сначала задайте локальный PIN-код для разблокировки');
-  }
+  if (!password) return toast('Сначала задайте локальный PIN-код для разблокировки');
   if (hasBiometrics()) {
     disableBiometrics();
-    render();
+    render({ preserveScroll: true });
     toast('Вход по Face ID отключён');
     return;
   }
   isAuthenticating = true;
   try {
     await enableBiometrics(password);
-    render();
+    render({ preserveScroll: true });
     toast('Face ID успешно подключён');
   } catch (e) {
     toast(e.name === 'NotAllowedError' ? 'Настройка Face ID отменена' : (e.message || 'Не удалось настроить Face ID'));
-  } finally {
-    isAuthenticating = false;
-  }
+  } finally { isAuthenticating = false; }
 }
 
 async function requestNotifications() {
@@ -2099,37 +1988,23 @@ async function requestNotifications() {
 }
 
 function installSwipeRefresh() {
-  const THRESHOLD = 80;
-  const MAX_PULL = 115;
+  if (swipeInstalled) return;
+  swipeInstalled = true;
 
+  const THRESHOLD = 80, MAX_PULL = 115;
   const badge = document.createElement('div');
   badge.id = 'swipe-refresh-badge';
   badge.setAttribute('aria-hidden', 'true');
   badge.style.cssText = [
-    'position:fixed',
-    'left:50%',
-    'z-index:55',
-    'display:inline-flex',
-    'align-items:center',
-    'gap:8px',
-    'padding:8px 14px',
-    'border-radius:999px',
-    'background:var(--surface)',
-    'color:var(--text)',
-    'border:1px solid var(--border)',
-    'box-shadow:0 8px 24px rgba(0,0,0,0.16)',
-    'font-size:13px',
-    'font-weight:600',
-    'pointer-events:none',
-    'opacity:0',
-    'transform:translate(-50%, 0) scale(0.9)',
-    'transition:opacity 0.18s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1)'
+    'position:fixed', 'left:50%', 'z-index:55', 'display:inline-flex', 'align-items:center',
+    'gap:8px', 'padding:8px 14px', 'border-radius:999px', 'background:var(--surface)',
+    'color:var(--text)', 'border:1px solid var(--border)', 'box-shadow:0 8px 24px rgba(0,0,0,0.16)',
+    'font-size:13px', 'font-weight:600', 'pointer-events:none', 'opacity:0',
+    'transform:translate(-50%, 0) scale(0.9)', 'transition:opacity 0.18s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1)'
   ].join(';');
-
   badge.innerHTML = `
     <svg id="sr-icon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="transition:transform 0.2s ease;flex:none">
-      <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
-      <polyline points="21 3 21 9 15 9"/>
+      <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
     </svg>
     <span id="sr-text">Обновить</span>
   `;
@@ -2137,13 +2012,7 @@ function installSwipeRefresh() {
 
   const iconEl = badge.querySelector('#sr-icon');
   const textEl = badge.querySelector('#sr-text');
-
-  let mode = null;
-  let startY = 0;
-  let startX = 0;
-  let pull = 0;
-  let readyVibrated = false;
-  let reloading = false;
+  let mode = null, startY = 0, startX = 0, pull = 0, readyVibrated = false, reloading = false;
 
   const isAtTop = () => (window.scrollY || document.documentElement.scrollTop || 0) <= 2;
   const isAtBottom = () => {
@@ -2156,31 +2025,15 @@ function installSwipeRefresh() {
   const resetBadge = () => {
     badge.style.opacity = '0';
     badge.style.transform = 'translate(-50%, 0) scale(0.9)';
-    pull = 0;
-    mode = null;
-    readyVibrated = false;
+    pull = 0; mode = null; readyVibrated = false;
   };
 
   document.addEventListener('touchstart', e => {
-    if (reloading || !data || modalStack.length > 0) return;
-    if (e.touches.length !== 1) return;
+    if (reloading || !data || modalStack.length > 0 || e.touches.length !== 1) return;
     if (e.target.closest('.modal-backdrop, .tg-select-menu, .rate-wheel, .mobile-nav-pill, input, textarea, select')) return;
-
     const t = e.touches[0];
-    startY = t.clientY;
-    startX = t.clientX;
-    pull = 0;
-    readyVibrated = false;
-
-    if (isAtBottom() && !isAtTop()) {
-      mode = 'bottom';
-    } else if (isAtTop() && isAtBottom()) {
-      mode = 'both';
-    } else if (isAtTop()) {
-      mode = 'top';
-    } else {
-      mode = null;
-    }
+    startY = t.clientY; startX = t.clientX; pull = 0; readyVibrated = false;
+    mode = isAtBottom() && !isAtTop() ? 'bottom' : (isAtTop() && isAtBottom() ? 'both' : (isAtTop() ? 'top' : null));
   }, { passive: true });
 
   document.addEventListener('touchmove', e => {
@@ -2188,32 +2041,18 @@ function installSwipeRefresh() {
     const t = e.touches[0];
     const dy = t.clientY - startY;
     const dx = t.clientX - startX;
-
-    if (Math.abs(dx) > Math.abs(dy) && pull === 0) {
-      mode = null;
-      return;
-    }
-
+    if (Math.abs(dx) > Math.abs(dy) && pull === 0) { mode = null; return; }
     if (mode === 'both') {
       if (dy > 10) mode = 'top';
       else if (dy < -10) mode = 'bottom';
       else return;
     }
-
     if (mode === 'top') {
-      if (dy <= 0 || !isAtTop()) {
-        if (pull > 0) resetBadge();
-        return;
-      }
+      if (dy <= 0 || !isAtTop()) { if (pull > 0) resetBadge(); return; }
       pull = Math.min(MAX_PULL, dy * 0.55);
       const ready = pull >= THRESHOLD;
-      if (ready && !readyVibrated) {
-        readyVibrated = true;
-        if (navigator.vibrate) navigator.vibrate(12);
-      } else if (!ready) {
-        readyVibrated = false;
-      }
-
+      if (ready && !readyVibrated) { readyVibrated = true; navigator.vibrate?.(12); }
+      else if (!ready) readyVibrated = false;
       badge.style.top = `calc(14px + env(safe-area-inset-top) + ${Math.round(pull * 0.45)}px)`;
       badge.style.bottom = 'auto';
       badge.style.opacity = String(Math.min(1, pull / 32));
@@ -2221,19 +2060,11 @@ function installSwipeRefresh() {
       iconEl.style.transform = `rotate(${Math.round((pull / THRESHOLD) * 220)}deg)`;
       textEl.textContent = ready ? 'Отпустите для обновления' : 'Потяните для обновления';
     } else if (mode === 'bottom') {
-      if (dy >= 0 || !isAtBottom()) {
-        if (pull > 0) resetBadge();
-        return;
-      }
+      if (dy >= 0 || !isAtBottom()) { if (pull > 0) resetBadge(); return; }
       pull = Math.min(MAX_PULL, -dy * 0.55);
       const ready = pull >= THRESHOLD;
-      if (ready && !readyVibrated) {
-        readyVibrated = true;
-        if (navigator.vibrate) navigator.vibrate(12);
-      } else if (!ready) {
-        readyVibrated = false;
-      }
-
+      if (ready && !readyVibrated) { readyVibrated = true; navigator.vibrate?.(12); }
+      else if (!ready) readyVibrated = false;
       badge.style.top = 'auto';
       badge.style.bottom = `calc(76px + env(safe-area-inset-bottom) + ${Math.round(pull * 0.45)}px)`;
       badge.style.opacity = String(Math.min(1, pull / 32));
@@ -2248,11 +2079,9 @@ function installSwipeRefresh() {
     if (pull >= THRESHOLD) {
       reloading = true;
       textEl.textContent = 'Обновление...';
-      iconEl.animate(
-        [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
-        { duration: 650, iterations: Infinity }
-      );
-      if (navigator.vibrate) navigator.vibrate(15);
+      iconEl.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], { duration: 650, iterations: Infinity });
+      navigator.vibrate?.(15);
+      saveCurrentScroll();
       save();
       await flushPendingPersistence(1500);
       location.reload();
@@ -2266,6 +2095,9 @@ function installSwipeRefresh() {
 }
 
 function installGlobal() {
+  if (globalInstalled) return;
+  globalInstalled = true;
+
   document.addEventListener('pointerdown', () => {
     lastActivity = Date.now();
     if (data && isSessionUnlocked) scheduleLock();
@@ -2280,16 +2112,16 @@ function installGlobal() {
     if (!data || !isSessionUnlocked) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      if (page === 'banks') {
-        $('#bank-search')?.focus();
-      } else if (page === 'people') {
-        $('#people-search')?.focus();
-      } else if (page === 'history') {
-        $('#history-search')?.focus();
-      } else if (page === 'calendar') {
-        $('#cal-search')?.focus();
+      const map = {
+        banks: '#bank-search',
+        people: '#people-search',
+        history: '#history-search',
+        calendar: '#cal-search'
+      };
+      if (map[page]) {
+        $(map[page])?.focus();
       } else {
-        setPage('accounts');
+        setPage('accounts', undefined, { resetScroll: true });
         render();
         $('#search')?.focus();
       }
@@ -2304,6 +2136,7 @@ function installGlobal() {
   document.addEventListener('visibilitychange', () => {
     if (!data || isAuthenticating || isSigningOut) return;
     if (document.hidden) {
+      saveCurrentScroll();
       save();
     } else if (isSessionUnlocked) {
       const mins = Number(data?.settings?.security?.autoLock ?? 5);
@@ -2322,7 +2155,8 @@ function installGlobal() {
       pullCloudChanges(true);
     }
   });
-  setInterval(() => {
+  clearInterval(pollTimer);
+  pollTimer = setInterval(() => {
     if (data && cloudUser && isSessionUnlocked && !document.hidden && !isAuthenticating && !isSigningOut) {
       pullCloudChanges(true);
     }
@@ -2342,6 +2176,7 @@ supabase.auth.onAuthStateChange((event, session) => {
   if (event === 'SIGNED_OUT' && !isSigningOut) {
     cloudUser = null;
     data = null;
+    invalidateCalcCache();
     isSessionUnlocked = false;
     setSessionPin('');
     renderAuthScreen('login');
