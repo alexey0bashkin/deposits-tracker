@@ -6,20 +6,93 @@ import {
 
 const VAPID_PUBLIC_KEY = 'BNJSmWeA-NCF3iTwL40b4ORQV5VHegIApqF5zY2PtuE_pehuyGbmw5hhjFGX8yBAYKfFvYB4cd2Oa8fFx7zaPAY';
 
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { exportPDFReport } from './core/report.js';
+const SUPABASE_URL = 'https://jkvxssfzntosafcrtbbm.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_qUKtp8nNbDJ9sj7owJsU_Q_5Q5MoeU6';
+const SUPABASE_CDN_URLS = [
+  './assets/vendor/supabase.esm.min.js',
+  'https://esm.sh/@supabase/supabase-js@2',
+  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm',
+  'https://unpkg.com/@supabase/supabase-js@2?module'
+];
 
-const supabase = createClient(
-  'https://jkvxssfzntosafcrtbbm.supabase.co',
-  'sb_publishable_qUKtp8nNbDJ9sj7owJsU_Q_5Q5MoeU6',
-  {
-    auth: {
-      persistSession: true,
-      autoRefreshToken: true,
-      detectSessionInUrl: true
+let supabase = null;
+let supabaseInitPromise = null;
+let authListenerBound = false;
+
+function importWithTimeout(url, timeoutMs = 4500) {
+  let timerId = null;
+  return Promise.race([
+    import(/* @vite-ignore */ url),
+    new Promise((_, reject) => {
+      timerId = setTimeout(() => reject(new Error(`Timeout (${timeoutMs}ms)`)), timeoutMs);
+    })
+  ]).finally(() => clearTimeout(timerId));
+}
+
+function bindAuthStateListener(client) {
+  if (!client || authListenerBound) return;
+  authListenerBound = true;
+  client.auth.onAuthStateChange((event, session) => {
+    if (event === 'PASSWORD_RECOVERY') {
+      isRecoveryMode = true;
+      cloudUser = session?.user || cloudUser;
+      renderAuthScreen('recovery_new_pass');
+      return;
     }
+    if (event === 'SIGNED_OUT' && !isSigningOut) {
+      cloudUser = null;
+      data = null;
+      invalidateCalcCache();
+      isSessionUnlocked = false;
+      setSessionPin('');
+      renderAuthScreen('login');
+    } else if (session?.user) {
+      cloudUser = session.user;
+    }
+  });
+}
+
+async function ensureSupabase() {
+  if (supabase) return supabase;
+  if (supabaseInitPromise) return supabaseInitPromise;
+
+  supabaseInitPromise = (async () => {
+    for (const url of SUPABASE_CDN_URLS) {
+      try {
+        const mod = await importWithTimeout(url, 4500);
+        if (typeof mod?.createClient === 'function') {
+          const client = mod.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+            auth: {
+              persistSession: true,
+              autoRefreshToken: true,
+              detectSessionInUrl: true
+            }
+          });
+          supabase = client;
+          bindAuthStateListener(client);
+          return client;
+        }
+      } catch (err) {
+        console.warn('[app.js] Supabase CDN недоступен:', url, err?.message || err);
+      }
+    }
+    return null;
+  })().finally(() => {
+    supabaseInitPromise = null;
+  });
+
+  return supabaseInitPromise;
+}
+
+async function safeExportPDFReport(currentData) {
+  try {
+    const { exportPDFReport } = await import('./core/report.js');
+    return await exportPDFReport(currentData);
+  } catch (err) {
+    console.warn('[app.js] PDF-модуль недоступен:', err);
+    toast(err?.message || 'PDF-экспорт временно недоступен');
   }
-);
+}
 
 import {
   encryptData, decryptData, hasVault, readVault, writeVault,
@@ -330,24 +403,6 @@ function renderBackupMetaCardHTML(meta) {
   `;
 }
 
-function renderAuthShowcaseHTML() {
-  return `
-    <aside class="lock-showcase">
-      <div>
-        <span class="lock-showcase-badge">AES-GCM · Supabase · Web Push</span>
-        <h2>Капитал под контролем</h2>
-        <p>Вклады, лимиты АСВ, налоговый радар и фоновые напоминания — без лишнего шума.</p>
-        <div class="lock-features">
-          <div class="lock-feature">Локальное шифрование сейфа и авто-лок по бездействию</div>
-          <div class="lock-feature">Синхронизация между ПК и PWA на экране «Домой»</div>
-          <div class="lock-feature">Уведомления о выплатах, закрытии и промо-ставках</div>
-        </div>
-      </div>
-      <small style="opacity:.78">Десктоп-режим · Авторизация и разблокировка PIN</small>
-    </aside>
-  `;
-}
-
 const initialRoute = getInitialRoute();
 
 let data = null,
@@ -480,7 +535,7 @@ function writeVaultQueued(snapshot, pin) {
 }
 
 function syncCloudNow() {
-  if (!data || !cloudUser) return Promise.resolve();
+  if (!data || !cloudUser || !supabase) return Promise.resolve();
   const snapshot = normalizeStateData(structuredClone(data));
   const syncStamp = new Date().toISOString();
   snapshot.settings.updatedAt = syncStamp;
@@ -516,7 +571,7 @@ function dataFingerprint(d) {
 }
 
 async function pullCloudChanges(silent = true) {
-  if (!data || !cloudUser || !isSessionUnlocked || isPullingCloud || isSyncingCloud || isAuthenticating || isSigningOut) return false;
+  if (!data || !cloudUser || !supabase || !isSessionUnlocked || isPullingCloud || isSyncingCloud || isAuthenticating || isSigningOut) return false;
   if (modalStack.length > 0) return false;
   if (Date.now() - lastLocalSaveAt < 25000) return false;
 
@@ -559,7 +614,7 @@ function save() {
 
   const tasks = [];
   if (password) tasks.push(writeVaultQueued(structuredClone(data), password));
-  if (cloudUser) {
+  if (cloudUser && supabase) {
     tasks.push(syncCloudNow());
     tasks.push(
       syncReminderQueue(
@@ -607,7 +662,7 @@ async function handleCloudSignOut() {
   isSigningOut = true;
   try {
     if (data && cloudUser) await flushPendingPersistence(1500);
-    await signOutCloud(supabase);
+    if (supabase) await signOutCloud(supabase);
     cloudUser = null;
     data = null;
     invalidateCalcCache();
@@ -620,6 +675,39 @@ async function handleCloudSignOut() {
     toast(err.message || 'Не удалось выйти из аккаунта');
   } finally {
     isSigningOut = false;
+  }
+}
+
+function renderOfflineFallbackScreen() {
+  hidePreloader();
+  detachLockKeys();
+  const canOpenLocal = hasVault();
+  const app = $('#app');
+
+  app.innerHTML = `
+    <div class="lock-screen" style="display:flex;align-items:center;justify-content:center;min-height:100dvh;width:100%;padding:24px;box-sizing:border-box;">
+      <div class="lock-card" style="width:min(440px,100%);margin:0 auto;text-align:center">
+        <div class="brandmark" style="margin:0 auto 12px">${appLogoSVG}</div>
+        <h1 style="margin:0 0 8px">Облако недоступно</h1>
+        <p class="muted" style="margin:0 0 16px;font-size:14px;line-height:1.5">
+          Не удалось загрузить клиент Supabase ни с одного источника. Проверьте сеть/VPN или откройте локальный сейф.
+        </p>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <button type="button" class="primary" id="retry-cloud-btn" style="width:100%;justify-content:center">Повторить подключение</button>
+          ${canOpenLocal ? `<button type="button" id="open-local-vault-btn" style="width:100%;justify-content:center">Открыть локальный сейф (PIN)</button>` : ''}
+        </div>
+      </div>
+    </div>
+  `;
+
+  $('#retry-cloud-btn').onclick = async () => {
+    supabase = null;
+    showPreloader();
+    await setup();
+  };
+
+  if ($('#open-local-vault-btn')) {
+    $('#open-local-vault-btn').onclick = () => lockScreen(false);
   }
 }
 
@@ -722,11 +810,16 @@ function renderAuthScreen(initialMode = 'login') {
       const btn = $('#auth-submit-btn');
       if (btn) btn.disabled = true;
       try {
+        const client = await ensureSupabase();
+        if (!client) {
+          toast('Облачный клиент недоступен');
+          return;
+        }
         if (mode === 'login') {
           const email = ($('#auth-email')?.value || '').trim();
           const pass = $('#auth-password')?.value || '';
           if (!email || pass.length < 6) return toast('Введите email и пароль (минимум 6 символов)');
-          cloudUser = await signInEmail(supabase, email, pass);
+          cloudUser = await signInEmail(client, email, pass);
           setSessionPin('');
           password = '';
           isSessionUnlocked = false;
@@ -736,7 +829,7 @@ function renderAuthScreen(initialMode = 'login') {
           const pass = $('#auth-password')?.value || '';
           const fullName = ($('#auth-name')?.value || '').trim();
           if (!email || pass.length < 6) return toast('Введите email и пароль (минимум 6 символов)');
-          const res = await signUpEmail(supabase, email, pass, fullName);
+          const res = await signUpEmail(client, email, pass, fullName);
           cloudUser = res.user || null;
           if (!res.session) {
             toast('Аккаунт создан. Подтвердите email или войдите после отключения подтверждения');
@@ -751,7 +844,7 @@ function renderAuthScreen(initialMode = 'login') {
         } else if (mode === 'forgot') {
           const email = ($('#auth-email')?.value || '').trim();
           if (!email) return toast('Введите ваш email');
-          await sendPasswordRecovery(supabase, email, `${location.origin}${location.pathname}`);
+          await sendPasswordRecovery(client, email, `${location.origin}${location.pathname}`);
           toast('Письмо для восстановления пароля отправлено');
           mode = 'login';
           paint();
@@ -760,7 +853,7 @@ function renderAuthScreen(initialMode = 'login') {
           const p2 = $('#auth-confirm-password')?.value || '';
           if (p1.length < 6) return toast('Пароль должен содержать минимум 6 символов');
           if (p1 !== p2) return toast('Пароли не совпадают');
-          cloudUser = await updateAccountPassword(supabase, p1);
+          cloudUser = await updateAccountPassword(client, p1);
           isRecoveryMode = false;
           toast('Пароль обновлён');
           setSessionPin('');
@@ -801,7 +894,12 @@ async function afterAuthenticated(initialName = '') {
     }
   }
 
-  const loaded = await pullCloudData(supabase, localCandidate);
+  let loaded = null;
+  if (supabase) {
+    try {
+      loaded = await pullCloudData(supabase, localCandidate);
+    } catch {}
+  }
   data = normalizeStateData(loaded || localCandidate || {});
   invalidateCalcCache();
 
@@ -817,7 +915,9 @@ async function afterAuthenticated(initialName = '') {
   }
 
   if (password) await writeVaultQueued(structuredClone(data), password);
-  await pushCloudData(supabase, data);
+  if (supabase) {
+    try { await pushCloudData(supabase, data); } catch {}
+  }
 
   if (!unlockedBySessionPin && !isSessionUnlocked) {
     if (hasVault()) {
@@ -856,7 +956,7 @@ function openProfileModal() {
         <div class="profile-avatar-lg" id="profile-preview-avatar" style="background:${esc(profile.color)}">${esc(profile.initial)}</div>
         <div class="profile-preview-text">
           <strong id="profile-preview-name">${esc(profile.displayName)}</strong>
-          <small class="muted" id="profile-cloud-status">${cloudUser?.email ? `Аккаунт: ${esc(cloudUser.email)}` : 'Облачный аккаунт активен'}</small>
+          <small class="muted" id="profile-cloud-status">${cloudUser?.email ? `Аккаунт: ${esc(cloudUser.email)}` : 'Локальный режим / облако не подключено'}</small>
         </div>
       </div>
 
@@ -919,7 +1019,7 @@ function openProfileModal() {
   };
 
   nameInput.addEventListener('input', syncPreview);
-  $('#profile-pdf-btn').onclick = () => exportPDFReport(data);
+  $('#profile-pdf-btn').onclick = () => safeExportPDFReport(data);
 
   $$('[data-profile-color]').forEach(btn => {
     btn.onclick = () => {
@@ -936,7 +1036,12 @@ function openProfileModal() {
     const btn = $('#profile-cloud-sync-btn');
     if (btn) btn.disabled = true;
     try {
-      const merged = await pullCloudData(supabase, data);
+      const client = await ensureSupabase();
+      if (!client || !cloudUser) {
+        toast('Облако недоступно');
+        return;
+      }
+      const merged = await pullCloudData(client, data);
       if (merged) {
         data = normalizeStateData(merged);
         data.settings.updatedAt = new Date().toISOString();
@@ -983,7 +1088,7 @@ function openProfileModal() {
     };
     closeModal();
     await persist();
-    toast('Профиль сохранён и синхронизирован');
+    toast('Профиль сохранён');
   };
 }
 
@@ -1738,7 +1843,7 @@ async function action(act, id, el = null) {
     case 'add-account': modals.openAccountForm(null, '', el?.dataset?.presetOwner || ''); break;
     case 'add-bank': modals.openBankForm(); break;
     case 'close-modal': closeModal(); break;
-    case 'export': exportPDFReport(data); break;
+    case 'export': safeExportPDFReport(data); break;
     case 'import-replace': importFile('replace'); break;
     case 'import-merge': importFile('merge'); break;
     case 'export-csv': exportCSV(); break;
@@ -1879,8 +1984,17 @@ function detachLockKeys() {
 
 async function setup() {
   detachLockKeys();
+  const client = await ensureSupabase();
+  if (!client) {
+    cloudUser = null;
+    data = null;
+    invalidateCalcCache();
+    isSessionUnlocked = false;
+    renderOfflineFallbackScreen();
+    return;
+  }
   try {
-    cloudUser = await getSessionUser(supabase);
+    cloudUser = await getSessionUser(client);
   } catch {
     cloudUser = null;
   }
@@ -1897,7 +2011,7 @@ async function setup() {
 function lockScreen(autoBio = false) {
   hidePreloader();
   detachLockKeys();
-  if (!cloudUser) {
+  if (!cloudUser && !hasVault()) {
     renderAuthScreen('login');
     return;
   }
@@ -1918,7 +2032,7 @@ function lockScreen(autoBio = false) {
       <div class="lock-card" style="width:min(420px,100%);margin:0 auto;display:flex;flex-direction:column;align-items:center;text-align:center;">
         <div class="brandmark">${appLogoSVG}</div>
         <h1>Капитал</h1>
-        <p>Аккаунт: <b>${esc(cloudUser.email || 'авторизован')}</b></p>
+        <p>${cloudUser ? `Аккаунт: <b>${esc(cloudUser.email || 'авторизован')}</b>` : 'Локальный сейф'}</p>
         ${hasVault() ? `<p class="small">Введите PIN-код${bioReady ? ' или используйте Face ID' : ''} для разблокировки</p>
         <div class="pin-dots" id="pin-dots"></div>
         ${renderKeypadHTML({ showBio: bioReady })}
@@ -1927,26 +2041,28 @@ function lockScreen(autoBio = false) {
         </div>` : `<div class="pin-submit-row" style="margin-top:16px">
           <button type="button" class="primary" id="pin-resume-btn" style="width:100%;justify-content:center">Продолжить работу</button>
         </div>`}
-        <div class="pin-submit-row" style="margin-top:14px">
+        ${cloudUser ? `<div class="pin-submit-row" style="margin-top:14px">
           <button type="button" class="ghost" id="lock-signout-btn" style="font-size:13px">Выйти из аккаунта</button>
-        </div>
+        </div>` : ''}
       </div>
     </div>
   `;
 
-  $('#lock-signout-btn').onclick = () => handleCloudSignOut();
+  if ($('#lock-signout-btn')) $('#lock-signout-btn').onclick = () => handleCloudSignOut();
 
   if ($('#pin-resume-btn')) {
     $('#pin-resume-btn').onclick = async () => {
       data = normalizeStateData(savedData || blankData());
       invalidateCalcCache();
-      try {
-        const remote = await pullCloudData(supabase, data);
-        if (remote) {
-          data = normalizeStateData(remote);
-          invalidateCalcCache();
-        }
-      } catch {}
+      if (supabase && cloudUser) {
+        try {
+          const remote = await pullCloudData(supabase, data);
+          if (remote) {
+            data = normalizeStateData(remote);
+            invalidateCalcCache();
+          }
+        } catch {}
+      }
       isSessionUnlocked = true;
       touchActivity();
       render();
@@ -1975,10 +2091,12 @@ function lockScreen(autoBio = false) {
       detachLockKeys();
       localStorage.setItem('dt_pin_len', String(pinToTry.length));
       let merged = normalizeStateData(savedData || decrypted);
-      try {
-        const cloudMerged = await pullCloudData(supabase, merged);
-        if (cloudMerged) merged = normalizeStateData(cloudMerged);
-      } catch {}
+      if (supabase && cloudUser) {
+        try {
+          const cloudMerged = await pullCloudData(supabase, merged);
+          if (cloudMerged) merged = normalizeStateData(cloudMerged);
+        } catch {}
+      }
       data = merged;
       invalidateCalcCache();
       password = pinToTry;
@@ -2004,10 +2122,12 @@ function lockScreen(autoBio = false) {
       const res = await unlockWithBiometrics();
       detachLockKeys();
       let merged = normalizeStateData(savedData || res.data);
-      try {
-        const cloudMerged = await pullCloudData(supabase, merged);
-        if (cloudMerged) merged = normalizeStateData(cloudMerged);
-      } catch {}
+      if (supabase && cloudUser) {
+        try {
+          const cloudMerged = await pullCloudData(supabase, merged);
+          if (cloudMerged) merged = normalizeStateData(cloudMerged);
+        } catch {}
+      }
       data = merged;
       invalidateCalcCache();
       password = res.password;
@@ -2076,7 +2196,7 @@ function scheduleLock() {
   const mins = Number(data?.settings?.security?.autoLock ?? 15);
   if (mins <= 0) return;
   lockTimer = setTimeout(() => {
-    if (data && cloudUser) {
+    if (data && (cloudUser || hasVault())) {
       saveCurrentScroll(true);
       isSessionUnlocked = false;
       setSessionPin('');
@@ -2154,9 +2274,11 @@ async function toggleBiometric() {
 
 async function requestNotifications() {
   try {
-    await subscribeWebPush(supabase, cloudUser, VAPID_PUBLIC_KEY);
+    const client = await ensureSupabase();
+    if (!client || !cloudUser) return toast('Облако недоступно');
+    await subscribeWebPush(client, cloudUser, VAPID_PUBLIC_KEY);
     await syncReminderQueue(
-      supabase,
+      client,
       cloudUser,
       collectAllCalendarEvents(),
       data?.settings?.calendar?.alarmDays || [14, 7, 1]
@@ -2374,29 +2496,6 @@ function installGlobal() {
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
     if (data?.settings.theme === 'auto') applyTheme('auto');
   });
-}
-
-supabase.auth.onAuthStateChange((event, session) => {
-  if (event === 'PASSWORD_RECOVERY') {
-    isRecoveryMode = true;
-    cloudUser = session?.user || cloudUser;
-    renderAuthScreen('recovery_new_pass');
-    return;
-  }
-  if (event === 'SIGNED_OUT' && !isSigningOut) {
-    cloudUser = null;
-    data = null;
-    invalidateCalcCache();
-    isSessionUnlocked = false;
-    setSessionPin('');
-    renderAuthScreen('login');
-  } else if (session?.user) {
-    cloudUser = session.user;
-  }
-});
-
-if ('caches' in window) {
-  caches.keys().then(keys => keys.forEach(k => caches.delete(k))).catch(() => {});
 }
 
 applyTheme(localStorage.getItem('dt_theme') || 'auto');
