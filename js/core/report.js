@@ -1,6 +1,4 @@
 // js/core/report.js
-import { PDFDocument, rgb } from 'https://esm.sh/pdf-lib@1.17.1';
-import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1';
 import {
   calculateAccount,
   calculatePersonBankLimit,
@@ -13,6 +11,66 @@ import { TYPE_NAMES, today, toast } from './utils.js';
 const FONT_URL = './assets/fonts/Roboto-Regular.ttf';
 let cachedFontBytes = null;
 let fontLoadingPromise = null;
+
+const PDF_LIB_URLS = [
+  './assets/vendor/pdf-lib.esm.min.js',
+  'https://esm.sh/pdf-lib@1.17.1',
+  'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/+esm',
+  'https://unpkg.com/pdf-lib@1.17.1?module'
+];
+
+const FONTKIT_URLS = [
+  './assets/vendor/fontkit.esm.min.js',
+  'https://esm.sh/@pdf-lib/fontkit@1.1.1',
+  'https://cdn.jsdelivr.net/npm/@pdf-lib/fontkit@1.1.1/+esm',
+  'https://unpkg.com/@pdf-lib/fontkit@1.1.1?module'
+];
+
+let pdfLibsPromise = null;
+
+async function importFirstAvailable(urls, timeoutMs = 4500, label = 'модуль') {
+  for (const url of urls) {
+    let timerId = null;
+    try {
+      const mod = await Promise.race([
+        import(/* @vite-ignore */ url),
+        new Promise((_, reject) => {
+          timerId = setTimeout(() => reject(new Error(`Timeout (${timeoutMs}ms)`)), timeoutMs);
+        })
+      ]);
+      clearTimeout(timerId);
+      if (mod) return mod;
+    } catch (err) {
+      clearTimeout(timerId);
+      console.warn(`[report.js] Не удалось загрузить ${label} с ${url}:`, err?.message || err);
+    }
+  }
+  throw new Error(`Не удалось загрузить ${label} ни с одного источника`);
+}
+
+async function getPdfLibs() {
+  if (!pdfLibsPromise) {
+    pdfLibsPromise = Promise.all([
+      importFirstAvailable(PDF_LIB_URLS, 4500, 'pdf-lib'),
+      importFirstAvailable(FONTKIT_URLS, 4500, 'fontkit')
+    ])
+      .then(([pdfLibMod, fontkitMod]) => {
+        if (!pdfLibMod?.PDFDocument || !pdfLibMod?.rgb) {
+          throw new Error('Некорректный модуль pdf-lib');
+        }
+        return {
+          PDFDocument: pdfLibMod.PDFDocument,
+          rgb: pdfLibMod.rgb,
+          fontkit: fontkitMod?.default || fontkitMod
+        };
+      })
+      .catch(err => {
+        pdfLibsPromise = null;
+        throw err;
+      });
+  }
+  return pdfLibsPromise;
+}
 
 /**
  * Предзагружает кириллический TTF-шрифт в память, чтобы PDF собирался моментально.
@@ -194,7 +252,10 @@ function normalizeColumnWidths(columnConfig, contentWidth) {
  * Красиво собирает векторный PDF с автоподбором ширин таблиц под лист и поддержкой кириллицы.
  */
 export async function generatePDFBlob(data, generatedAt = new Date().toISOString()) {
-  const fontBytes = await prefetchReportFont();
+  const [fontBytes, { PDFDocument, rgb, fontkit }] = await Promise.all([
+    prefetchReportFont(),
+    getPdfLibs()
+  ]);
 
   const pdfDoc = await PDFDocument.create();
   pdfDoc.registerFontkit(fontkit);
@@ -569,7 +630,7 @@ export async function generatePDFBlob(data, generatedAt = new Date().toISOString
   });
   y -= 10;
 
-// --- КАРТОЧКИ KPI (6 карточек: 2 ряда по 3) ---
+  // --- КАРТОЧКИ KPI (6 карточек: 2 ряда по 3) ---
   const cardGap = 8;
   const cardHeight = 42;
   const cardWidth = (contentWidth - cardGap * 2) / 3;
