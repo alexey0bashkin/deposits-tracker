@@ -13,7 +13,7 @@ jobs:
       - name: Ping Supabase
         env:
           SUPABASE_URL: "https://jkvxssfzntosafcrtbbm.supabase.co"
-          SUPABASE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          SUPABASE_KEY: "sb_publishable_qUKtp8nNbDJ9sj7owJsU_Q_5Q5MoeU6"
         run: |
           response=$(curl -s -w "\n%{http_code}" -X PATCH \
             "${SUPABASE_URL}/rest/v1/keepalive?id=eq.1" \
