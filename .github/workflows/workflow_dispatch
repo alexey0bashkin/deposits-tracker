@@ -1,0 +1,28 @@
+name: Build vendor bundles
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          mkdir -p /tmp/vendor-build && cd /tmp/vendor-build
+          npm init -y >/dev/null
+          npm install --no-save @supabase/supabase-js@2 esbuild
+          npx esbuild node_modules/@supabase/supabase-js/dist/module/index.js \
+            --bundle --format=esm --minify \
+            --outfile="$GITHUB_WORKSPACE/assets/vendor/supabase.esm.min.js"
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/vendor/supabase.esm.min.js
+          git diff --staged --quiet || git commit -m "chore: bundle supabase.esm.min.js"
+          git push
