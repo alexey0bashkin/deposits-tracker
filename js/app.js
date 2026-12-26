@@ -130,6 +130,16 @@ async function ensureSupabase() {
   return supabaseInitPromise;
 }
 
+async function safeExportPDFReport(currentData) {
+  try {
+    const { exportPDFReport } = await import('./core/report.js');
+    return await exportPDFReport(currentData);
+  } catch (err) {
+    console.warn('[app.js] PDF-модуль недоступен:', err);
+    toast(err?.message || 'PDF-экспорт временно недоступен');
+  }
+}
+
 import {
   encryptData, decryptData, hasVault, readVault, writeVault,
   hasBiometrics, enableBiometrics, disableBiometrics, unlockWithBiometrics
@@ -1169,9 +1179,10 @@ function openProfileModal() {
         </div>
 
         <div class="wide" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border)">
-          <label style="margin-bottom:8px;display:block">Резервная копия JSON</label>
+          <label style="margin-bottom:8px;display:block">Отчёт и резервная копия</label>
           <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
-            <button type="button" class="primary" id="profile-export-btn" style="justify-content:center">Сделать бэкап (JSON)</button>
+            <button type="button" id="profile-pdf-btn" class="primary" style="grid-column:1 / -1;justify-content:center">PDF-отчёт</button>
+            <button type="button" id="profile-export-btn" style="justify-content:center">Сделать бэкап (JSON)</button>
             <button type="button" id="profile-import-btn" style="justify-content:center">Загрузить JSON</button>
           </div>
           <div class="muted small" style="margin-top:6px">
@@ -1196,6 +1207,7 @@ function openProfileModal() {
   };
 
   nameInput.addEventListener('input', syncPreview);
+  $('#profile-pdf-btn').onclick = () => safeExportPDFReport(data);
 
   $$('[data-profile-color]').forEach(btn => {
     btn.onclick = () => {
@@ -2053,6 +2065,7 @@ async function action(act, id, el = null) {
     case 'add-bank': modals.openBankForm(); break;
     case 'close-modal': closeModal(); break;
     case 'export': exportAll(); break;
+    case 'export-pdf': safeExportPDFReport(data); break;
     case 'import-replace': importFile('replace'); break;
     case 'import-merge': importFile('merge'); break;
     case 'export-csv': exportCSV(); break;
