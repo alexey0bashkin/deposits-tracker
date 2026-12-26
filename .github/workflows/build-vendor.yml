@@ -17,9 +17,12 @@ jobs:
           mkdir -p /tmp/vendor-build && cd /tmp/vendor-build
           npm init -y >/dev/null
           npm install --no-save @supabase/supabase-js@2 esbuild
-          npx esbuild node_modules/@supabase/supabase-js/dist/module/index.js \
-            --bundle --format=esm --minify \
-            --outfile="$GITHUB_WORKSPACE/assets/vendor/supabase.esm.min.js"
+          mkdir -p "$GITHUB_WORKSPACE/assets/vendor"
+          npx esbuild --bundle --format=esm --minify --platform=browser \
+            --outfile="$GITHUB_WORKSPACE/assets/vendor/supabase.esm.min.js" <<'EOF'
+          import { createClient } from '@supabase/supabase-js';
+          export { createClient };
+          EOF
       - run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
