@@ -9,7 +9,8 @@ const VAPID_PUBLIC_KEY = 'BNJSmWeA-NCF3iTwL40b4ORQV5VHegIApqF5zY2PtuE_pehuyGbmw5
 const SUPABASE_URL = 'https://jkvxssfzntosafcrtbbm.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_qUKtp8nNbDJ9sj7owJsU_Q_5Q5MoeU6';
 const SUPABASE_CDN_URLS = [
-  './assets/vendor/supabase.esm.min.js',
+  '../assets/vendor/supabase.esm.min.js',
+  '/deposits-tracker/assets/vendor/supabase.esm.min.js',
   'https://esm.sh/@supabase/supabase-js@2',
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm',
   'https://unpkg.com/@supabase/supabase-js@2?module'
