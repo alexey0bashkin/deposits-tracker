@@ -11,14 +11,60 @@ const SUPABASE_ANON_KEY = 'sb_publishable_qUKtp8nNbDJ9sj7owJsU_Q_5Q5MoeU6';
 const SUPABASE_CDN_URLS = [
   new URL('../assets/vendor/supabase.esm.min.js', import.meta.url).href,
   '/deposits-tracker/assets/vendor/supabase.esm.min.js',
-  'https://esm.sh/@supabase/supabase-js@2',
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm',
+  'https://esm.sh/@supabase/supabase-js@2',
   'https://unpkg.com/@supabase/supabase-js@2?module'
 ];
 
 let supabase = null;
 let supabaseInitPromise = null;
 let authListenerBound = false;
+
+// Backoff при обрывах связи с *.supabase.co (например, ERR_CONNECTION_RESET без VPN)
+let cloudBackoffUntil = 0;
+let cloudBackoffMs = 0;
+let pendingCloudRetryTimer = null;
+let lastCloudErrorToastAt = 0;
+
+function isNetworkResetError(err) {
+  const msg = String(err?.message || err?.details || err || '').toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('err_connection_reset') ||
+    msg.includes('networkerror') ||
+    msg.includes('load failed') ||
+    msg.includes('timeout')
+  );
+}
+
+function noteCloudFailure(err) {
+  cloudBackoffMs = cloudBackoffMs ? Math.min(cloudBackoffMs * 2, 5 * 60 * 1000) : 30 * 1000;
+  cloudBackoffUntil = Date.now() + cloudBackoffMs;
+  if (!pendingCloudRetryTimer) {
+    pendingCloudRetryTimer = setTimeout(() => {
+      pendingCloudRetryTimer = null;
+      if (data && cloudUser && isSessionUnlocked && !document.hidden) {
+        syncCloudNow({ force: true });
+      }
+    }, cloudBackoffMs);
+  }
+  const now = Date.now();
+  if (now - lastCloudErrorToastAt > 60000) {
+    lastCloudErrorToastAt = now;
+    toast(isNetworkResetError(err)
+      ? 'Облако недоступно (обрыв соединения). Данные сохранены локально.'
+      : (err?.message || 'Ошибка синхронизации с облаком'));
+  }
+}
+
+function clearCloudBackoff() {
+  cloudBackoffMs = 0;
+  cloudBackoffUntil = 0;
+  if (pendingCloudRetryTimer) {
+    clearTimeout(pendingCloudRetryTimer);
+    pendingCloudRetryTimer = null;
+  }
+}
 
 function importWithTimeout(url, timeoutMs = 4500) {
   let timerId = null;
@@ -535,8 +581,11 @@ function writeVaultQueued(snapshot, pin) {
   return vaultWritePromise;
 }
 
-function syncCloudNow() {
+function syncCloudNow({ force = false } = {}) {
   if (!data || !cloudUser || !supabase) return Promise.resolve();
+  if (!force && cloudBackoffUntil && Date.now() < cloudBackoffUntil) {
+    return Promise.resolve();
+  }
   const snapshot = normalizeStateData(structuredClone(data));
   const syncStamp = new Date().toISOString();
   snapshot.settings.updatedAt = syncStamp;
@@ -548,13 +597,20 @@ function syncCloudNow() {
       try {
         await pushCloudData(supabase, snapshot);
         if (data?.settings) data.settings.updatedAt = syncStamp;
+        clearCloudBackoff();
+        await syncReminderQueue(
+          supabase,
+          cloudUser,
+          collectAllCalendarEvents(),
+          snapshot.settings.calendar?.alarmDays || [14, 7, 1]
+        ).catch(err => console.warn('reminder_queue sync failed:', err?.message || err));
       } finally {
         isSyncingCloud = false;
       }
     })
     .catch(err => {
-      console.error('Cloud sync error:', err);
-      toast(err.message || 'Ошибка синхронизации с облаком');
+      console.warn('Cloud sync deferred:', err?.message || err);
+      noteCloudFailure(err);
     });
   return cloudSyncPromise;
 }
@@ -573,6 +629,7 @@ function dataFingerprint(d) {
 
 async function pullCloudChanges(silent = true) {
   if (!data || !cloudUser || !supabase || !isSessionUnlocked || isPullingCloud || isSyncingCloud || isAuthenticating || isSigningOut) return false;
+  if (cloudBackoffUntil && Date.now() < cloudBackoffUntil) return false;
   if (modalStack.length > 0) return false;
   if (Date.now() - lastLocalSaveAt < 25000) return false;
 
@@ -580,6 +637,7 @@ async function pullCloudChanges(silent = true) {
   try {
     const localUpdatedAt = Date.parse(data?.settings?.updatedAt || 0) || 0;
     const merged = await pullCloudData(supabase, data);
+    clearCloudBackoff();
     if (!merged) return false;
 
     const nextData = normalizeStateData(merged);
@@ -595,7 +653,7 @@ async function pullCloudChanges(silent = true) {
     if (!silent) toast('Данные обновлены из облака');
     return true;
   } catch (err) {
-    if (!silent) toast(err.message || 'Не удалось обновить данные из облака');
+    noteCloudFailure(err);
     return false;
   } finally {
     isPullingCloud = false;
@@ -617,14 +675,6 @@ function save() {
   if (password) tasks.push(writeVaultQueued(structuredClone(data), password));
   if (cloudUser && supabase) {
     tasks.push(syncCloudNow());
-    tasks.push(
-      syncReminderQueue(
-        supabase,
-        cloudUser,
-        collectAllCalendarEvents(),
-        data.settings.calendar?.alarmDays || [14, 7, 1]
-      ).catch(err => console.warn('reminder_queue sync failed:', err?.message || err))
-    );
   }
   return Promise.all(tasks);
 }
@@ -899,7 +949,10 @@ async function afterAuthenticated(initialName = '') {
   if (supabase) {
     try {
       loaded = await pullCloudData(supabase, localCandidate);
-    } catch {}
+      clearCloudBackoff();
+    } catch (err) {
+      noteCloudFailure(err);
+    }
   }
   data = normalizeStateData(loaded || localCandidate || {});
   invalidateCalcCache();
@@ -916,8 +969,8 @@ async function afterAuthenticated(initialName = '') {
   }
 
   if (password) await writeVaultQueued(structuredClone(data), password);
-  if (supabase) {
-    try { await pushCloudData(supabase, data); } catch {}
+  if (supabase && !cloudBackoffUntil) {
+    try { await pushCloudData(supabase, data); } catch (err) { noteCloudFailure(err); }
   }
 
   if (!unlockedBySessionPin && !isSessionUnlocked) {
@@ -1049,12 +1102,13 @@ function openProfileModal() {
         invalidateCalcCache();
         if (password) await writeVaultQueued(structuredClone(data), password);
       }
-      await syncCloudNow();
+      clearCloudBackoff();
+      await syncCloudNow({ force: true });
       const timeEl = $('#profile-sync-time');
       if (timeEl) timeEl.textContent = `Синхронизировано: ${formatBackupDateTime(data.settings.updatedAt)}`;
       toast('Данные синхронизированы с сервером');
     } catch (err) {
-      toast(err.message || 'Ошибка синхронизации');
+      noteCloudFailure(err);
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -1893,7 +1947,7 @@ async function action(act, id, el = null) {
         .sort((a, b) => b - a);
       applyTheme(theme);
       await persist();
-      toast('Настройки сохранены и синхронизированы');
+      toast('Настройки сохранены');
       break;
     }
     case 'archive': {
@@ -1967,7 +2021,7 @@ async function action(act, id, el = null) {
           invalidateCalcCache();
           lastLocalSaveAt = Date.now();
           if (password) await writeVaultQueued(structuredClone(data), password);
-          await syncCloudNow();
+          await syncCloudNow({ force: true });
           render({ preserveScroll: true });
           toast('Данные очищены');
         }
@@ -2055,7 +2109,7 @@ function lockScreen(autoBio = false) {
     $('#pin-resume-btn').onclick = async () => {
       data = normalizeStateData(savedData || blankData());
       invalidateCalcCache();
-      if (supabase && cloudUser) {
+      if (supabase && cloudUser && !cloudBackoffUntil) {
         try {
           const remote = await pullCloudData(supabase, data);
           if (remote) {
@@ -2092,7 +2146,7 @@ function lockScreen(autoBio = false) {
       detachLockKeys();
       localStorage.setItem('dt_pin_len', String(pinToTry.length));
       let merged = normalizeStateData(savedData || decrypted);
-      if (supabase && cloudUser) {
+      if (supabase && cloudUser && !cloudBackoffUntil) {
         try {
           const cloudMerged = await pullCloudData(supabase, merged);
           if (cloudMerged) merged = normalizeStateData(cloudMerged);
@@ -2123,7 +2177,7 @@ function lockScreen(autoBio = false) {
       const res = await unlockWithBiometrics();
       detachLockKeys();
       let merged = normalizeStateData(savedData || res.data);
-      if (supabase && cloudUser) {
+      if (supabase && cloudUser && !cloudBackoffUntil) {
         try {
           const cloudMerged = await pullCloudData(supabase, merged);
           if (cloudMerged) merged = normalizeStateData(cloudMerged);
@@ -2219,8 +2273,8 @@ function changePassword() {
     hasCurrentPin ? 'Сменить PIN-код' : 'Задайте PIN-код',
     `
       ${hasCurrentPin ? `<label>Текущий PIN-код<input id="old-pin" name="old" type="password" inputmode="numeric" class="pin-input" required></label>` : ''}
-      <label>Новый PIN-код (минимум 4 цифры)<input id="new-pin" name="next" type="password" inputmode="numeric" minlength="4" maxlength="12" class="pin-input" required></label>
-      <label>Повторите новый PIN-код<input id="confirm-pin" name="confirm" type="password" inputmode="numeric" minlength="4" maxlength="12" class="pin-input" required></label>
+      <label>Новый PIN-код (минимум 4 цифры)<input id="new-pin" name="next" type="password" inputmode="numeric" autocomplete="new-password" minlength="4" maxlength="12" class="pin-input" required></label>
+      <label>Повторите новый PIN-код<input id="confirm-pin" name="confirm" type="password" inputmode="numeric" autocomplete="new-password" minlength="4" maxlength="12" class="pin-input" required></label>
     `
   );
   ['old-pin', 'new-pin', 'confirm-pin'].forEach(id => {
@@ -2485,6 +2539,13 @@ function installGlobal() {
   });
   window.addEventListener('focus', () => {
     if (data && cloudUser && isSessionUnlocked && !document.hidden && !isAuthenticating && !isSigningOut) {
+      pullCloudChanges(true);
+    }
+  });
+  window.addEventListener('online', () => {
+    clearCloudBackoff();
+    if (data && cloudUser && isSessionUnlocked) {
+      syncCloudNow({ force: true });
       pullCloudChanges(true);
     }
   });
