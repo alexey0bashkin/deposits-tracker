@@ -11,19 +11,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Ping Supabase
-        env:
-          SUPABASE_URL: "https://jkvxssfzntosafcrtbbm.supabase.co"
-          SUPABASE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
         run: |
-          code=$(curl -s -o /dev/null -w "%{http_code}" -X PATCH \
-            "${SUPABASE_URL}/rest/v1/keepalive?id=eq.1" \
-            -H "apikey: ${SUPABASE_KEY}" \
-            -H "Authorization: Bearer ${SUPABASE_KEY}" \
-            -H "Content-Type: application/json" \
-            -H "Prefer: return=minimal" \
-            -d "{\"pinged_at\": \"$(date -u +"%Y-%m-%dT%H:%M:%SZ")\"}")
+          code=$(curl -s -o /dev/null -w "%{http_code}" \
+            "https://jkvxssfzntosafcrtbbm.supabase.co/rest/v1/keepalive?select=*&limit=1" \
+            -H "apikey: sb_publishable_qUKtp8nNbDJ9sj7owJsU_Q_5Q5MoeU6")
           echo "HTTP $code"
-          if [ "$code" != "200" ] && [ "$code" != "204" ]; then
+          if [ "$code" != "200" ]; then
             echo "Ping failed with HTTP $code"
             exit 1
           fi
