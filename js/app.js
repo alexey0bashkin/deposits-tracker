@@ -1,134 +1,25 @@
 import {
-  registerPushServiceWorker,
-  subscribeWebPush,
-  syncReminderQueue
-} from './core/push.js';
-
-const VAPID_PUBLIC_KEY = 'BNJSmWeA-NCF3iTwL40b4ORQV5VHegIApqF5zY2PtuE_pehuyGbmw5hhjFGX8yBAYKfFvYB4cd2Oa8fFx7zaPAY';
-
-const SUPABASE_URL = 'https://jkvxssfzntosafcrtbbm.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_qUKtp8nNbDJ9sj7owJsU_Q_5Q5MoeU6';
-const LOCAL_SUPABASE_URL = new URL('../assets/vendor/supabase.esm.min.js', import.meta.url).href;
-const SUPABASE_MODULE_URLS = [
-  LOCAL_SUPABASE_URL,
-  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm',
-  'https://esm.sh/@supabase/supabase-js@2',
-  'https://unpkg.com/@supabase/supabase-js@2?module'
-];
-
-let supabase = null;
-let supabaseInitPromise = null;
-let authListenerBound = false;
-
-function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-function withTimeout(promise, timeoutMs = 15000, label = 'Операция') {
-  let timerId = null;
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      timerId = setTimeout(() => reject(new Error(`${label}: превышено время ожидания (${timeoutMs}мс)`)), timeoutMs);
-    })
-  ]).finally(() => clearTimeout(timerId));
-}
-
-async function withRetry(fn, { retries = 1, baseDelayMs = 600 } = {}) {
-  let lastErr = null;
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    try {
-      return await fn();
-    } catch (err) {
-      lastErr = err;
-      if (attempt === retries) break;
-      await sleep(baseDelayMs * (attempt + 1));
-    }
-  }
-  throw lastErr;
-}
-
-async function resilientFetch(input, init = {}) {
-  const delays = [300, 900];
-  let lastErr = null;
-  for (let i = 0; i <= delays.length; i++) {
-    try {
-      const res = await fetch(input, init);
-      if (res.status >= 500 && i < delays.length) {
-        await sleep(delays[i]);
-        continue;
-      }
-      return res;
-    } catch (err) {
-      lastErr = err;
-      if (i === delays.length) break;
-      await sleep(delays[i]);
-    }
-  }
-  throw lastErr;
-}
-
-function importWithTimeout(url, timeoutMs = 3500) {
-  return withTimeout(import(/* @vite-ignore */ url), timeoutMs, 'Загрузка модуля');
-}
-
-function bindAuthStateListener(client) {
-  if (!client || authListenerBound) return;
-  authListenerBound = true;
-  client.auth.onAuthStateChange((event, session) => {
-    if (event === 'PASSWORD_RECOVERY') {
-      isRecoveryMode = true;
-      cloudUser = session?.user || cloudUser;
-      renderAuthScreen('recovery_new_pass');
-      return;
-    }
-    if (event === 'SIGNED_OUT' && !isSigningOut) {
-      cloudUser = null;
-      data = null;
-      invalidateCalcCache();
-      isSessionUnlocked = false;
-      setSessionPin('');
-      if (hasVault()) lockScreen(true);
-      else renderAuthScreen('login');
-    } else if (session?.user) {
-      cloudUser = session.user;
-    }
-  });
-}
-
-async function ensureSupabase() {
-  if (supabase) return supabase;
-  if (supabaseInitPromise) return supabaseInitPromise;
-
-  supabaseInitPromise = (async () => {
-    for (const url of SUPABASE_MODULE_URLS) {
-      try {
-        const timeout = url === LOCAL_SUPABASE_URL ? 2000 : 3500;
-        const mod = await importWithTimeout(url, timeout);
-        if (typeof mod?.createClient === 'function') {
-          const client = mod.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-            global: { fetch: resilientFetch },
-            auth: {
-              persistSession: true,
-              autoRefreshToken: true,
-              detectSessionInUrl: true
-            }
-          });
-          supabase = client;
-          bindAuthStateListener(client);
-          return client;
-        }
-      } catch (err) {
-        console.warn('[app.js] Модуль Supabase недоступен:', url, err?.message || err);
-      }
-    }
-    return null;
-  })().finally(() => {
-    supabaseInitPromise = null;
-  });
-
-  return supabaseInitPromise;
-}
+  encryptData, decryptData, hasVault, readVault, writeVault,
+  hasBiometrics, enableBiometrics, disableBiometrics, unlockWithBiometrics
+} from './core/security.js';
+import {
+  calculateAccount, formatMoney, formatDate, getAnnualTaxLimit
+} from './core/calculations.js';
+import { makeBackup, validateBackup, mergeData, downloadJSON } from './core/backup.js';
+import { makeICS, downloadICS } from './core/calendar.js';
+import {
+  $, $$, uid, today, esc, toast, TYPE_NAMES, normalizePin, blankData
+} from './core/utils.js';
+import {
+  appLogoSVG, navItems, renderKeypadHTML, closeAllDropdowns,
+  enhanceSelects, bindModalGestures
+} from './ui/components.js';
+import {
+  dashboardView, accountsView, peopleView, personDetailView,
+  banksView, historyView, calendarView, settingsView
+} from './ui/views.js';
+import { createModalController } from './ui/modals.js';
+import { hidePreloader } from './ui/preloader.js';
 
 async function safeExportPDFReport(currentData) {
   try {
@@ -140,43 +31,13 @@ async function safeExportPDFReport(currentData) {
   }
 }
 
-import {
-  encryptData, decryptData, hasVault, readVault, writeVault,
-  hasBiometrics, enableBiometrics, disableBiometrics, unlockWithBiometrics
-} from './core/security.js';
-import {
-  calculateAccount, formatMoney, formatDate, getAnnualTaxLimit
-} from './core/calculations.js';
-import { makeBackup, validateBackup, mergeData, downloadJSON } from './core/backup.js';
-import { makeICS, downloadICS } from './core/calendar.js';
-import {
-  getSessionUser, signInEmail, signUpEmail, sendPasswordRecovery,
-  updateAccountPassword, signOutCloud, pullCloudData, pushCloudData
-} from './core/cloud.js';
-import {
-  $, $$, uid, today, esc, toast, TYPE_NAMES, normalizePin, blankData
-} from './core/utils.js';
-import {
-  appLogoSVG, navItems, renderKeypadHTML, closeAllDropdowns,
-  enhanceSelects, bindModalGestures, bindPasswordToggles, renderPasswordToggleBtn
-} from './ui/components.js';
-import {
-  dashboardView, accountsView, peopleView, personDetailView,
-  banksView, historyView, calendarView, settingsView
-} from './ui/views.js';
-import { createModalController } from './ui/modals.js';
-import { showPreloader, hidePreloader } from './ui/preloader.js';
-
 const SESSION_PIN_KEY = 'dt_session_pin';
 const LAST_ACTIVITY_KEY = 'dt_last_activity_at';
-const PENDING_SYNC_KEY = 'dt_pending_cloud_sync';
-const LOCAL_FIRST_PRIORITY = true;
 const IDLE_LOCK_MS = 15 * 60 * 1000;
 const PAGE_STORAGE_KEY = 'dt_active_page';
 const PERSON_STORAGE_KEY = 'dt_selected_person_id';
 const SCROLL_STORAGE_KEY = 'dt_scroll_by_route_v1';
 const HISTORY_PAGE_SIZE = 10;
-const CLOUD_TIMEOUT_MS = 15000;
 const ALLOWED_PAGES = new Set([
   'dashboard', 'accounts', 'people', 'person',
   'banks', 'history', 'calendar', 'settings'
@@ -193,33 +54,6 @@ const ROUTES = [
   { pattern: /^\/calendar\/?$/, page: 'calendar' },
   { pattern: /^\/settings\/?$/, page: 'settings' }
 ];
-
-function setPendingCloudSync(flag) {
-  try {
-    if (flag) localStorage.setItem(PENDING_SYNC_KEY, '1');
-    else localStorage.removeItem(PENDING_SYNC_KEY);
-  } catch {}
-}
-
-function hasPendingCloudSync() {
-  try {
-    return localStorage.getItem(PENDING_SYNC_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function isNetworkError(err) {
-  const msg = String(err?.message || err || '').toLowerCase();
-  return msg.includes('failed to fetch') ||
-    msg.includes('networkerror') ||
-    msg.includes('err_connection_reset') ||
-    msg.includes('err_quic_protocol_error') ||
-    msg.includes('err_http2_ping_failed') ||
-    msg.includes('превышено время ожидания') ||
-    msg.includes('timeout') ||
-    msg.includes('abort');
-}
 
 function getLockTimeoutMs() {
   const mins = Number(data?.settings?.security?.autoLock ?? 15);
@@ -240,11 +74,6 @@ function isIdleExpired() {
   return Date.now() - last >= getLockTimeoutMs();
 }
 
-function isAuthHash(hash = location.hash) {
-  const s = String(hash || '');
-  return s.includes('access_token=') || s.includes('refresh_token=') || s.includes('type=recovery') || s.includes('error_description=');
-}
-
 function buildHash(targetPage, personId = null) {
   if (targetPage === 'person' && personId) {
     return `#/person/${encodeURIComponent(personId)}`;
@@ -253,7 +82,7 @@ function buildHash(targetPage, personId = null) {
 }
 
 function parseHashRoute(hash = location.hash) {
-  if (!hash || isAuthHash(hash)) return null;
+  if (!hash) return null;
   const clean = hash.replace(/^#/, '');
   const path = clean.startsWith('/') ? clean : `/${clean}`;
   for (const r of ROUTES) {
@@ -333,7 +162,6 @@ function persistActiveRoute(nextPage, nextPersonId = null) {
 }
 
 function syncHash(targetPage, personId = null, { replace = false } = {}) {
-  if (isAuthHash()) return;
   const nextHash = buildHash(targetPage, personId);
   if (location.hash === nextHash) return;
   suppressHashChange = true;
@@ -483,8 +311,6 @@ const initialRoute = getInitialRoute();
 
 let data = null,
   password = '',
-  cloudUser = null,
-  isRecoveryMode = false,
   isSessionUnlocked = false,
   page = initialRoute.page,
   selectedPersonId = initialRoute.personId,
@@ -510,33 +336,15 @@ let data = null,
   calSortBy = 'dateAsc',
   viewMode = localStorage.getItem('dt_view_mode') === 'list' ? 'list' : 'cards',
   lockTimer = null,
-  pollTimer = null,
   lastActivity = Date.now(),
   hideBalances = localStorage.getItem('dt_hide_balances') === '1',
   isAuthenticating = false,
-  isSigningOut = false,
-  isPullingCloud = false,
-  isSyncingCloud = false,
-  lastLocalSaveAt = 0,
-  lastCloudErrorToastAt = 0,
   lockKeyHandler = null,
   globalInstalled = false,
   swipeInstalled = false;
 
 let vaultWritePromise = Promise.resolve();
-let cloudSyncPromise = Promise.resolve();
 let calcCache = null;
-
-function notifyCloudErrorOnce(err) {
-  const now = Date.now();
-  if (now - lastCloudErrorToastAt < 15000) return;
-  lastCloudErrorToastAt = now;
-  if (isNetworkError(err)) {
-    toast('Сохранено локально. Копия на сервер отправится позже');
-  } else {
-    toast(err?.message || 'Ошибка копирования на сервер');
-  }
-}
 
 function invalidateCalcCache() {
   calcCache = null;
@@ -622,110 +430,6 @@ function writeVaultQueued(snapshot, pin) {
   return vaultWritePromise;
 }
 
-function syncCloudNow({ silent = false, syncReminders = false } = {}) {
-  if (!data || !cloudUser || !supabase) return Promise.resolve(false);
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    setPendingCloudSync(true);
-    return Promise.resolve(false);
-  }
-
-  const snapshot = normalizeStateData(structuredClone(data));
-  const syncStamp = new Date().toISOString();
-  snapshot.settings.updatedAt = syncStamp;
-
-  cloudSyncPromise = cloudSyncPromise
-    .catch(() => false)
-    .then(async () => {
-      isSyncingCloud = true;
-      try {
-        await withRetry(
-          () => withTimeout(pushCloudData(supabase, snapshot), CLOUD_TIMEOUT_MS, 'Копия на сервер'),
-          { retries: 1, baseDelayMs: 700 }
-        );
-        if (data?.settings) data.settings.updatedAt = syncStamp;
-        setPendingCloudSync(false);
-
-        if (syncReminders && cloudUser) {
-          syncReminderQueue(
-            supabase,
-            cloudUser,
-            collectAllCalendarEvents(),
-            data?.settings?.calendar?.alarmDays || [14, 7, 1]
-          ).catch(err => console.warn('reminder_queue sync failed:', err?.message || err));
-        }
-        return true;
-      } catch (err) {
-        setPendingCloudSync(true);
-        console.warn('Cloud sync error:', err?.message || err);
-        if (!silent) notifyCloudErrorOnce(err);
-        return false;
-      } finally {
-        isSyncingCloud = false;
-      }
-    });
-  return cloudSyncPromise;
-}
-
-async function flushPendingPersistence(timeoutMs = 2000) {
-  await Promise.race([
-    Promise.all([vaultWritePromise, cloudSyncPromise]),
-    new Promise(resolve => setTimeout(resolve, timeoutMs))
-  ]);
-}
-
-function dataFingerprint(d) {
-  const s = d?.settings || {};
-  return `${s.updatedAt || ''}|${(d?.accounts || []).length}|${(d?.transactions || []).length}|${(d?.banks || []).length}|${(d?.history || []).length}`;
-}
-
-async function pullCloudChanges(silent = true, { forceMerge = false } = {}) {
-  if (!data || !cloudUser || !supabase || !isSessionUnlocked || isPullingCloud || isSyncingCloud || isAuthenticating || isSigningOut) return false;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
-  if (modalStack.length > 0) return false;
-
-  if (LOCAL_FIRST_PRIORITY && !forceMerge) {
-    if (hasPendingCloudSync()) {
-      return await syncCloudNow({ silent, syncReminders: false });
-    }
-    return false;
-  }
-
-  if (hasPendingCloudSync()) {
-    await syncCloudNow({ silent: true, syncReminders: false });
-    return false;
-  }
-
-  if (Date.now() - lastLocalSaveAt < 25000) return false;
-
-  isPullingCloud = true;
-  try {
-    const localUpdatedAt = Date.parse(data?.settings?.updatedAt || 0) || 0;
-    const merged = await withRetry(
-      () => withTimeout(pullCloudData(supabase, data), CLOUD_TIMEOUT_MS, 'Загрузка из облака'),
-      { retries: 1, baseDelayMs: 700 }
-    );
-    if (!merged) return false;
-
-    const nextData = normalizeStateData(merged);
-    const remoteUpdatedAt = Date.parse(nextData?.settings?.updatedAt || 0) || 0;
-
-    if (remoteUpdatedAt <= localUpdatedAt) return false;
-    if (dataFingerprint(nextData) === dataFingerprint(data)) return false;
-
-    data = nextData;
-    invalidateCalcCache();
-    if (password) await writeVaultQueued(structuredClone(data), password);
-    render({ preserveScroll: true });
-    if (!silent) toast('Данные обновлены из облака');
-    return true;
-  } catch (err) {
-    if (!silent) toast(err.message || 'Не удалось обновить данные из облака');
-    return false;
-  } finally {
-    isPullingCloud = false;
-  }
-}
-
 function save() {
   if (!data) return Promise.resolve();
   const nowIso = new Date().toISOString();
@@ -734,16 +438,10 @@ function save() {
   for (const acc of data.accounts) {
     if (!acc.updatedAt) acc.updatedAt = nowIso;
   }
-  lastLocalSaveAt = Date.now();
   invalidateCalcCache();
 
-  const tasks = [];
-  if (password) tasks.push(writeVaultQueued(structuredClone(data), password));
-  if (cloudUser && supabase) {
-    setPendingCloudSync(true);
-    syncCloudNow({ silent: false, syncReminders: true });
-  }
-  return Promise.all(tasks);
+  if (password) return writeVaultQueued(structuredClone(data), password);
+  return Promise.resolve();
 }
 
 function persist() {
@@ -768,9 +466,8 @@ function log(accountId, type, before, after, comment = '') {
 
 function getProfileInfo() {
   const rawName = String(data?.settings?.profile?.name || '').trim();
-  const displayName = rawName || (cloudUser?.email ? cloudUser.email.split('@')[0] : 'Профиль');
-  const initialSource = rawName || cloudUser?.email || 'П';
-  const firstChar = Array.from(initialSource)[0]?.toUpperCase() || 'П';
+  const displayName = rawName || 'Профиль';
+  const firstChar = Array.from(rawName || 'П')[0]?.toUpperCase() || 'П';
   const color = data?.settings?.profile?.color || '#2563eb';
   return { rawName, displayName, initial: firstChar, color };
 }
@@ -796,7 +493,6 @@ function enterFromBackupJSON(mode = 'replace') {
       isSessionUnlocked = true;
       modalStack = [];
       touchActivity();
-      setPendingCloudSync(true);
 
       if (password) {
         await writeVaultQueued(structuredClone(data), password);
@@ -806,11 +502,7 @@ function enterFromBackupJSON(mode = 'replace') {
       } else {
         render();
         changePassword();
-        toast('JSON загружен. Задайте PIN для локальной копии');
-      }
-
-      if (cloudUser && supabase) {
-        syncCloudNow({ silent: true, syncReminders: false });
+        toast('JSON загружен. Задайте PIN для локального сейфа');
       }
     } catch (e) {
       toast(e?.message || 'Не удалось загрузить JSON-бэкап');
@@ -819,28 +511,7 @@ function enterFromBackupJSON(mode = 'replace') {
   input.click();
 }
 
-async function handleCloudSignOut() {
-  if (isSigningOut) return;
-  isSigningOut = true;
-  try {
-    if (data && cloudUser) await flushPendingPersistence(1500);
-    if (supabase) await withTimeout(signOutCloud(supabase), 3000, 'Выход').catch(() => {});
-    cloudUser = null;
-    data = null;
-    invalidateCalcCache();
-    isSessionUnlocked = false;
-    modalStack = [];
-    setSessionPin('');
-    toast('Вы вышли из аккаунта');
-    await setup();
-  } catch (err) {
-    toast(err.message || 'Не удалось выйти из аккаунта');
-  } finally {
-    isSigningOut = false;
-  }
-}
-
-function renderOfflineFallbackScreen() {
+function renderLocalWelcomeScreen() {
   hidePreloader();
   detachLockKeys();
   const app = $('#app');
@@ -849,292 +520,33 @@ function renderOfflineFallbackScreen() {
     <div class="lock-screen" style="display:flex;align-items:center;justify-content:center;min-height:100dvh;width:100%;padding:24px;box-sizing:border-box;">
       <div class="lock-card" style="width:min(440px,100%);margin:0 auto;text-align:center">
         <div class="brandmark" style="margin:0 auto 12px">${appLogoSVG}</div>
-        <h1 style="margin:0 0 8px">Вход через локальный бэкап</h1>
-        <p class="muted" style="margin:0 0 16px;font-size:14px;line-height:1.5">
-          Сервер недоступен (без VPN). Загрузите JSON-бэкап для работы с локальной копией или откройте сейф по PIN.
+        <h1 style="margin:0 0 8px">Капитал</h1>
+        <p class="muted" style="margin:0 0 18px;font-size:14px;line-height:1.5">
+          Локальный режим: все данные хранятся только на этом устройстве в localStorage.
         </p>
-        <div style="display:flex;flex-direction:column;gap:8px">
-          <button type="button" class="primary" id="backup-entry-btn" style="width:100%;justify-content:center">Войти через JSON-бэкап</button>
-          ${hasVault() ? `<button type="button" id="open-offline-vault-btn" style="width:100%;justify-content:center">Открыть локальную копию по PIN</button>` : ''}
-          <button type="button" class="ghost" id="retry-cloud-btn" style="width:100%;justify-content:center">Повторить подключение</button>
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <button type="button" class="primary" id="welcome-new-btn" style="width:100%;justify-content:center">Создать локальный сейф</button>
+          <button type="button" id="welcome-backup-btn" style="width:100%;justify-content:center">Загрузить из JSON-бэкапа</button>
         </div>
       </div>
     </div>
   `;
 
-  $('#backup-entry-btn').onclick = () => enterFromBackupJSON('replace');
-  $('#retry-cloud-btn').onclick = async () => {
-    supabase = null;
-    showPreloader();
-    await setup();
-  };
-  if ($('#open-offline-vault-btn')) {
-    $('#open-offline-vault-btn').onclick = () => lockScreen(true);
-  }
-}
-
-function renderAuthScreen(initialMode = 'login') {
-  hidePreloader();
-  detachLockKeys();
-  const app = $('#app');
-  let mode = isRecoveryMode ? 'recovery_new_pass' : initialMode;
-
-  const paint = () => {
-    const isLogin = mode === 'login';
-    const isSignup = mode === 'signup';
-    const isForgot = mode === 'forgot';
-    const isNewPass = mode === 'recovery_new_pass';
-
-    const titleMap = {
-      login: 'Вход в Капитал',
-      signup: 'Регистрация аккаунта',
-      forgot: 'Восстановление пароля',
-      recovery_new_pass: 'Новый пароль'
-    };
-
-    const descMap = {
-      login: 'Локальная копия всегда приоритетна. При сбое сети можно зайти через JSON-бэкап.',
-      signup: 'Создайте аккаунт для фонового резервного копирования на сервер.',
-      forgot: 'Укажите email — мы отправим письмо со ссылкой для сброса пароля.',
-      recovery_new_pass: 'Введите новый пароль для вашего аккаунта.'
-    };
-
-    app.innerHTML = `
-      <div class="lock-screen" style="display:flex;align-items:center;justify-content:center;min-height:100dvh;width:100%;padding:24px;box-sizing:border-box;">
-        <div class="lock-card" style="width:min(420px,100%);margin:0 auto;text-align:left">
-          <div style="text-align:center;margin-bottom:14px">
-            <div class="brandmark" style="margin:0 auto 10px">${appLogoSVG}</div>
-            <h1 style="margin:0 0 6px">${titleMap[mode]}</h1>
-            <p class="muted" style="margin:0;font-size:14px">${descMap[mode]}</p>
-          </div>
-
-          <form id="auth-screen-form" class="form-grid" style="margin-top:14px">
-            ${isSignup ? `
-              <label class="wide">Ваше имя (необязательно)
-                <input id="auth-name" name="name" type="text" autocomplete="name" placeholder="Алексей">
-              </label>
-            ` : ''}
-
-            ${!isNewPass ? `
-              <label class="wide">Email
-                <input id="auth-email" name="email" type="email" autocomplete="email" required placeholder="name@example.com" value="${esc(cloudUser?.email || '')}">
-              </label>
-            ` : ''}
-
-            ${(isLogin || isSignup) ? `
-              <label class="wide">Пароль (минимум 6 символов)
-                <div class="password-field-wrap">
-                  <input id="auth-password" name="password" type="password" autocomplete="${isLogin ? 'current-password' : 'new-password'}" minlength="6" required placeholder="••••••••">
-                  ${renderPasswordToggleBtn('auth-password')}
-                </div>
-              </label>
-            ` : ''}
-
-            ${isNewPass ? `
-              <label class="wide">Новый пароль (минимум 6 символов)
-                <div class="password-field-wrap">
-                  <input id="auth-new-password" name="newPassword" type="password" autocomplete="new-password" minlength="6" required placeholder="••••••••">
-                  ${renderPasswordToggleBtn('auth-new-password')}
-                </div>
-              </label>
-              <label class="wide">Повторите новый пароль
-                <div class="password-field-wrap">
-                  <input id="auth-confirm-password" name="confirmPassword" type="password" autocomplete="new-password" minlength="6" required placeholder="••••••••">
-                  ${renderPasswordToggleBtn('auth-confirm-password')}
-                </div>
-              </label>
-            ` : ''}
-
-            <div class="wide" style="display:flex;flex-direction:column;gap:8px;margin-top:4px">
-              <button type="submit" class="primary" id="auth-submit-btn" style="width:100%;justify-content:center">
-                ${isLogin ? 'Войти' : isSignup ? 'Зарегистрироваться' : isForgot ? 'Отправить письмо' : 'Сохранить пароль'}
-              </button>
-              <button type="button" id="auth-backup-btn" style="width:100%;justify-content:center">Войти через JSON-бэкап</button>
-              ${hasVault() && isLogin ? `
-                <button type="button" class="ghost" id="auth-offline-btn" style="width:100%;justify-content:center">Открыть локальную копию по PIN</button>
-              ` : ''}
-            </div>
-          </form>
-
-          <div style="display:flex;flex-direction:column;gap:6px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border);font-size:13px">
-            ${!isLogin && !isNewPass ? `<button type="button" class="ghost" data-auth-mode="login" style="justify-content:center">Уже есть аккаунт? Войти</button>` : ''}
-            ${!isSignup && !isNewPass ? `<button type="button" class="ghost" data-auth-mode="signup" style="justify-content:center">Нет аккаунта? Зарегистрироваться</button>` : ''}
-            ${!isForgot && !isNewPass ? `<button type="button" class="ghost" data-auth-mode="forgot" style="justify-content:center">Забыли пароль?</button>` : ''}
-          </div>
-        </div>
-      </div>
-    `;
-
-    bindPasswordToggles(app);
-    $('#auth-backup-btn').onclick = () => enterFromBackupJSON('replace');
-
-    if ($('#auth-offline-btn')) {
-      $('#auth-offline-btn').onclick = () => lockScreen(true);
-    }
-
-    $$('[data-auth-mode]').forEach(btn => {
-      btn.onclick = () => { mode = btn.dataset.authMode; paint(); };
-    });
-
-    $('#auth-screen-form').onsubmit = async e => {
-      e.preventDefault();
-      const btn = $('#auth-submit-btn');
-      if (btn) btn.disabled = true;
-      try {
-        const client = await ensureSupabase();
-        if (!client) {
-          toast('Сервер недоступен. Используйте «Войти через JSON-бэкап»');
-          return;
-        }
-        if (mode === 'login') {
-          const email = ($('#auth-email')?.value || '').trim();
-          const pass = $('#auth-password')?.value || '';
-          if (!email || pass.length < 6) return toast('Введите email и пароль (минимум 6 символов)');
-          cloudUser = await withRetry(
-            () => withTimeout(signInEmail(client, email, pass), 12000, 'Вход'),
-            { retries: 1, baseDelayMs: 600 }
-          );
-          setSessionPin('');
-          password = '';
-          isSessionUnlocked = false;
-          await afterAuthenticated();
-        } else if (mode === 'signup') {
-          const email = ($('#auth-email')?.value || '').trim();
-          const pass = $('#auth-password')?.value || '';
-          const fullName = ($('#auth-name')?.value || '').trim();
-          if (!email || pass.length < 6) return toast('Введите email и пароль (минимум 6 символов)');
-          const res = await withTimeout(signUpEmail(client, email, pass, fullName), 12000, 'Регистрация');
-          cloudUser = res.user || null;
-          if (!res.session) {
-            toast('Аккаунт создан. Подтвердите email или войдите после отключения подтверждения');
-            mode = 'login';
-            paint();
-            return;
-          }
-          setSessionPin('');
-          password = '';
-          isSessionUnlocked = false;
-          await afterAuthenticated(fullName);
-        } else if (mode === 'forgot') {
-          const email = ($('#auth-email')?.value || '').trim();
-          if (!email) return toast('Введите ваш email');
-          await withTimeout(sendPasswordRecovery(client, email, `${location.origin}${location.pathname}`), 12000, 'Отправка письма');
-          toast('Письмо для восстановления пароля отправлено');
-          mode = 'login';
-          paint();
-        } else if (mode === 'recovery_new_pass') {
-          const p1 = $('#auth-new-password')?.value || '';
-          const p2 = $('#auth-confirm-password')?.value || '';
-          if (p1.length < 6) return toast('Пароль должен содержать минимум 6 символов');
-          if (p1 !== p2) return toast('Пароли не совпадают');
-          cloudUser = await withTimeout(updateAccountPassword(client, p1), 12000, 'Смена пароля');
-          isRecoveryMode = false;
-          toast('Пароль обновлён');
-          setSessionPin('');
-          password = '';
-          isSessionUnlocked = false;
-          await afterAuthenticated();
-        }
-      } catch (err) {
-        toast(`${err?.message || 'Ошибка входа'}. Можно войти через JSON-бэкап`);
-      } finally {
-        if ($('#auth-submit-btn')) $('#auth-submit-btn').disabled = false;
-      }
-    };
-  };
-
-  paint();
-}
-
-async function afterAuthenticated(initialName = '') {
-  if (!cloudUser) return;
-  let localCandidate = null;
-  let unlockedBySessionPin = false;
-  const expired = isIdleExpired();
-
-  if (hasVault()) {
-    const savedPin = !expired ? (getSessionPin() || password) : '';
-    if (savedPin) {
-      try {
-        localCandidate = await decryptData(readVault(), savedPin);
-        password = savedPin;
-        setSessionPin(savedPin);
-        unlockedBySessionPin = true;
-      } catch {
-        setSessionPin('');
-      }
-    } else if (expired) {
-      setSessionPin('');
-    }
-  }
-
-  if (unlockedBySessionPin && localCandidate) {
-    data = normalizeStateData(localCandidate);
+  $('#welcome-new-btn').onclick = () => {
+    data = normalizeStateData(blankData());
     invalidateCalcCache();
     isSessionUnlocked = true;
     touchActivity();
-    if (!isAuthHash() && !parseHashRoute()) {
-      syncHash(page, selectedPersonId, { replace: true });
-    }
     render();
-    scheduleLock();
-    if (!data.onboarded) onboarding();
-
-    if (supabase && navigator.onLine !== false) {
-      syncCloudNow({ silent: true, syncReminders: false });
-    }
-    return;
-  }
-
-  if (hasVault() && !unlockedBySessionPin) {
-    lockScreen(true);
-    return;
-  }
-
-  let loaded = null;
-  if (supabase && navigator.onLine !== false) {
-    try {
-      loaded = await withRetry(
-        () => withTimeout(pullCloudData(supabase, null), CLOUD_TIMEOUT_MS, 'Загрузка копии'),
-        { retries: 1, baseDelayMs: 600 }
-      );
-    } catch (err) {
-      console.warn('[app.js] initial pullCloudData failed:', err?.message || err);
-    }
-  }
-
-  data = normalizeStateData(loaded || {});
-  invalidateCalcCache();
-
-  if (initialName && !data.settings?.profile?.name) {
-    data.settings.profile = {
-      ...(data.settings.profile || {}),
-      name: initialName,
-      color: data.settings?.profile?.color || '#2563eb',
-      updatedAt: new Date().toISOString()
-    };
-    const defaultOwner = data.owners.find(o => o.id === 'default_owner');
-    if (defaultOwner) defaultOwner.name = initialName;
-  }
-
-  isSessionUnlocked = true;
-  touchActivity();
-  if (!isAuthHash() && !parseHashRoute()) {
-    syncHash(page, selectedPersonId, { replace: true });
-  }
-  render();
-  changePassword();
-
-  if (supabase && navigator.onLine !== false) {
-    syncCloudNow({ silent: true, syncReminders: false });
-  }
+    changePassword();
+  };
+  $('#welcome-backup-btn').onclick = () => enterFromBackupJSON('replace');
 }
 
 function openProfileModal() {
   const profile = getProfileInfo();
   const palette = ['#2563eb', '#0ea5e9', '#10b981', '#8b5cf6', '#f59e0b', '#ef4444', '#ec4899', '#334155'];
   const lastBackup = data?.settings?.lastBackupAt;
-  const pending = hasPendingCloudSync();
 
   openModal(
     'Профиль',
@@ -1143,7 +555,7 @@ function openProfileModal() {
         <div class="profile-avatar-lg" id="profile-preview-avatar" style="background:${esc(profile.color)}">${esc(profile.initial)}</div>
         <div class="profile-preview-text">
           <strong id="profile-preview-name">${esc(profile.displayName)}</strong>
-          <small class="muted" id="profile-cloud-status">${cloudUser?.email ? `Аккаунт: ${esc(cloudUser.email)}` : 'Локальный режим (приоритет)'}</small>
+          <small class="muted">Локальное хранилище (localStorage)</small>
         </div>
       </div>
 
@@ -1160,22 +572,6 @@ function openProfileModal() {
             `).join('')}
           </div>
           <input type="hidden" id="profile-color-input" name="color" value="${esc(profile.color)}">
-        </div>
-
-        <div class="wide" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border)">
-          <label style="margin-bottom:8px;display:block">Пароль аккаунта</label>
-          <button type="button" id="profile-change-password-btn" style="width:100%;justify-content:center">Сменить пароль аккаунта</button>
-        </div>
-
-        <div class="wide" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border)">
-          <label style="margin-bottom:8px;display:block">Копия на сервер</label>
-          <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
-            <button type="button" class="primary" id="profile-cloud-sync-btn" style="justify-content:center">Сохранить копию</button>
-            <button type="button" id="profile-cloud-pull-btn" style="justify-content:center">Загрузить с сервера</button>
-          </div>
-          <div class="muted small" id="profile-sync-time" style="margin-top:6px">
-            ${pending ? 'Есть локальные изменения (ожидают копирования на сервер)' : (data?.settings?.updatedAt ? `Локальная копия: ${esc(formatBackupDateTime(data.settings.updatedAt))}` : 'Приоритет локальной копии')}
-          </div>
         </div>
 
         <div class="wide" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border)">
@@ -1217,51 +613,6 @@ function openProfileModal() {
       syncPreview();
     };
   });
-
-  $('#profile-change-password-btn').onclick = () => modals.openAccountPasswordModal();
-
-  $('#profile-cloud-sync-btn').onclick = async () => {
-    const btn = $('#profile-cloud-sync-btn');
-    if (btn) btn.disabled = true;
-    try {
-      const client = await ensureSupabase();
-      if (!client || !cloudUser) return toast('Облако недоступно');
-      const ok = await syncCloudNow({ silent: false, syncReminders: true });
-      const timeEl = $('#profile-sync-time');
-      if (timeEl) {
-        timeEl.textContent = ok
-          ? `Копия на сервере обновлена: ${formatBackupDateTime(data.settings.updatedAt)}`
-          : 'Облако недоступно — изменения сохранены локально';
-      }
-      if (ok) toast('Копия отправлена на сервер');
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  };
-
-  $('#profile-cloud-pull-btn').onclick = () => {
-    confirmModal({
-      title: 'Загрузить копию с сервера?',
-      message: 'Локальная копия будет заменена данными с сервера.',
-      confirmLabel: 'Загрузить с сервера',
-      danger: true,
-      onConfirm: async () => {
-        const client = await ensureSupabase();
-        if (!client || !cloudUser) return toast('Облако недоступно');
-        const merged = await withRetry(
-          () => withTimeout(pullCloudData(client, data), CLOUD_TIMEOUT_MS, 'Загрузка с сервера'),
-          { retries: 1, baseDelayMs: 700 }
-        );
-        if (!merged) return toast('На сервере нет копии');
-        data = normalizeStateData(merged);
-        invalidateCalcCache();
-        setPendingCloudSync(false);
-        if (password) await writeVaultQueued(structuredClone(data), password);
-        render({ preserveScroll: true });
-        toast('Локальная копия обновлена с сервера');
-      }
-    });
-  };
 
   $('#profile-export-btn').onclick = () => exportAll();
   $('#profile-import-btn').onclick = () => {
@@ -1496,7 +847,7 @@ function deleteAccountById(id, { closeAllModals = false } = {}) {
 function getContext() {
   const activePerson = (data?.owners || []).find(o => o.id === selectedPersonId) || data?.owners?.[0] || null;
   return {
-    data, supabase, cloudUser,
+    data,
     profile: getProfileInfo(),
     hideBalances, viewMode, filterType, filterOwner, searchTerm, sortBy,
     bankSearchTerm, bankSortBy, peopleSearchTerm, peopleFilterStatus, peopleSortBy,
@@ -1506,14 +857,12 @@ function getContext() {
     save, log, persist, render, bankName, ownerName, activeTaxLimit,
     accountCalc, activeAccounts, generateAccountMeta, collectAllCalendarEvents,
     eventRecords, markCalendarOutdated, openModal, closeModal, openProfileModal,
-    exportAll, importFile,
-    signOut: handleCloudSignOut
+    exportAll, importFile
   };
 }
 
 const modals = createModalController({
   get data() { return data; },
-  get supabase() { return supabase; },
   get hideBalances() { return hideBalances; },
   save, persist, log, render, bankName, ownerName,
   accountCalc, generateAccountMeta, markCalendarOutdated,
@@ -1584,18 +933,16 @@ function render({ preserveScroll = false } = {}) {
     `)
     .join('');
 
-  const pendingBadge = hasPendingCloudSync()
-    ? `<span class="muted small"> · ждёт копию на сервер</span>`
-    : `<span class="muted small"> · локальная копия</span>`;
-
   const homeBackupBarHTML = page === 'dashboard' ? `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;border-radius:14px;background:var(--surface2);border:1px solid var(--border)">
       <div class="small">
-        <b>Локальный режим</b>${pendingBadge}
-        ${data?.settings?.lastBackupAt ? `<div class="muted">Бэкап: ${esc(formatBackupDateTime(data.settings.lastBackupAt))}</div>` : ''}
+        <b>Локальная копия</b>
+        ${data?.settings?.lastBackupAt
+          ? `<div class="muted">Последний бэкап: ${esc(formatBackupDateTime(data.settings.lastBackupAt))}</div>`
+          : `<div class="muted">ⓘ Вы ещё не создавали резервную копию.</div>`}
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button type="button" class="primary" data-action="export">Выгрузить JSON-копию</button>
+        <button type="button" class="primary" data-action="export">Сохранить JSON-копию</button>
         <button type="button" data-action="import-replace">Загрузить JSON</button>
       </div>
     </div>
@@ -1618,7 +965,7 @@ function render({ preserveScroll = false } = {}) {
           <span class="profile-avatar" style="background:${esc(profile.color)}">${esc(profile.initial)}</span>
           <span class="sidebar-profile-meta">
             <strong>${esc(profile.displayName)}</strong>
-            <small>${cloudUser?.email ? esc(cloudUser.email) : (profile.rawName ? 'Профиль' : 'Указать имя')}</small>
+            <small>${profile.rawName ? 'Локальный профиль' : 'Указать имя'}</small>
           </span>
           <svg class="sidebar-profile-chevron" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7.5 5 5 5-5 5"/></svg>
         </button>
@@ -1972,7 +1319,7 @@ function importFile(mode) {
       confirmModal({
         title: isReplace ? 'Заменить данные из JSON?' : 'Объединить данные из JSON?',
         message: isReplace
-          ? 'Локальная копия будет заменена данными из JSON-файла и поставлена в очередь на копирование на сервер.'
+          ? 'Локальная копия в localStorage будет заменена данными из JSON-файла.'
           : 'Записи из JSON-файла будут объединены с локальной копией.',
         details: renderBackupMetaCardHTML(meta),
         confirmLabel: isReplace ? 'Заменить' : 'Объединить',
@@ -2058,8 +1405,6 @@ function exportCSV() {
 async function action(act, id, el = null) {
   switch (act) {
     case 'open-profile': openProfileModal(); break;
-    case 'change-account-password': modals.openAccountPasswordModal(); break;
-    case 'logout': handleCloudSignOut(); break;
     case 'add-person': modals.openPersonForm(); break;
     case 'add-account': modals.openAccountForm(null, '', el?.dataset?.presetOwner || ''); break;
     case 'add-bank': modals.openBankForm(); break;
@@ -2173,12 +1518,11 @@ async function action(act, id, el = null) {
       break;
     case 'change-password': changePassword(); break;
     case 'toggle-biometric': toggleBiometric(); break;
-    case 'notifications': requestNotifications(); break;
     case 'reset':
       confirmModal({
         title: 'Сбросить все данные?',
-        message: 'Все люди, банки, счета, история операций и настройки будут очищены и скопированы на сервер.',
-        details: 'Сначала выгрузите JSON-бэкап, если данные понадобятся.',
+        message: 'Все люди, банки, счета, история операций и настройки будут очищены из localStorage.',
+        details: 'Сначала сохраните JSON-копию, если данные понадобятся.',
         confirmLabel: 'Удалить всё',
         danger: true,
         onConfirm: async () => {
@@ -2186,9 +1530,7 @@ async function action(act, id, el = null) {
           fresh.onboarded = true;
           data = fresh;
           invalidateCalcCache();
-          lastLocalSaveAt = Date.now();
           if (password) await writeVaultQueued(structuredClone(data), password);
-          syncCloudNow({ silent: false, syncReminders: true });
           render({ preserveScroll: true });
           toast('Данные очищены');
         }
@@ -2207,8 +1549,12 @@ function detachLockKeys() {
 async function setup() {
   detachLockKeys();
 
-  // Если есть локальный сейф и сохранённый PIN — открываем локальную копию мгновенно, без ожидания сети
-  if (hasVault() && !isIdleExpired()) {
+  if (!hasVault()) {
+    renderLocalWelcomeScreen();
+    return;
+  }
+
+  if (!isIdleExpired()) {
     const savedPin = getSessionPin();
     if (savedPin) {
       try {
@@ -2220,13 +1566,6 @@ async function setup() {
         touchActivity();
         render();
         scheduleLock();
-        ensureSupabase().then(async client => {
-          if (!client) return;
-          try {
-            cloudUser = await withTimeout(getSessionUser(client), 4000, 'Сессия');
-            if (cloudUser && hasPendingCloudSync()) syncCloudNow({ silent: true, syncReminders: false });
-          } catch {}
-        });
         return;
       } catch {
         setSessionPin('');
@@ -2234,34 +1573,14 @@ async function setup() {
     }
   }
 
-  const client = await ensureSupabase();
-  if (!client) {
-    cloudUser = null;
-    if (hasVault()) lockScreen(true);
-    else renderOfflineFallbackScreen();
-    return;
-  }
-  try {
-    cloudUser = await withTimeout(getSessionUser(client), 4500, 'Проверка сессии');
-  } catch {
-    cloudUser = null;
-  }
-  if (!cloudUser) {
-    data = null;
-    invalidateCalcCache();
-    isSessionUnlocked = false;
-    if (hasVault()) lockScreen(true);
-    else renderAuthScreen('login');
-    return;
-  }
-  await afterAuthenticated();
+  lockScreen(true);
 }
 
 function lockScreen(autoBio = false) {
   hidePreloader();
   detachLockKeys();
-  if (!cloudUser && !hasVault()) {
-    renderOfflineFallbackScreen();
+  if (!hasVault()) {
+    renderLocalWelcomeScreen();
     return;
   }
 
@@ -2281,40 +1600,20 @@ function lockScreen(autoBio = false) {
       <div class="lock-card" style="width:min(420px,100%);margin:0 auto;display:flex;flex-direction:column;align-items:center;text-align:center;">
         <div class="brandmark">${appLogoSVG}</div>
         <h1>Капитал</h1>
-        <p>${cloudUser ? `Аккаунт: <b>${esc(cloudUser.email || 'авторизован')}</b>` : 'Локальный сейф'}</p>
-        ${hasVault() ? `<p class="small">Введите PIN-код${bioReady ? ' или используйте Face ID' : ''} для разблокировки локальной копии</p>
+        <p class="small">Введите PIN-код${bioReady ? ' или используйте Face ID' : ''} для доступа к локальной копии</p>
         <div class="pin-dots" id="pin-dots"></div>
         ${renderKeypadHTML({ showBio: bioReady })}
         <div class="pin-submit-row" id="pin-submit-row" style="display:none">
           <button type="button" class="primary" id="pin-unlock-submit">Войти</button>
-        </div>` : `<div class="pin-submit-row" style="margin-top:16px">
-          <button type="button" class="primary" id="pin-resume-btn" style="width:100%;justify-content:center">Продолжить работу</button>
-        </div>`}
-        <div class="pin-submit-row" style="margin-top:12px;width:100%">
-          <button type="button" id="lock-backup-btn" style="width:100%;justify-content:center">Войти через JSON-бэкап</button>
         </div>
-        ${cloudUser ? `<div class="pin-submit-row" style="margin-top:10px">
-          <button type="button" class="ghost" id="lock-signout-btn" style="font-size:13px">Выйти из аккаунта</button>
-        </div>` : ''}
+        <div class="pin-submit-row" style="margin-top:12px;width:100%">
+          <button type="button" id="lock-backup-btn" style="width:100%;justify-content:center">Загрузить из JSON-бэкапа</button>
+        </div>
       </div>
     </div>
   `;
 
   $('#lock-backup-btn').onclick = () => enterFromBackupJSON('replace');
-  if ($('#lock-signout-btn')) $('#lock-signout-btn').onclick = () => handleCloudSignOut();
-
-  if ($('#pin-resume-btn')) {
-    $('#pin-resume-btn').onclick = () => {
-      data = normalizeStateData(savedData || blankData());
-      invalidateCalcCache();
-      isSessionUnlocked = true;
-      touchActivity();
-      render();
-      scheduleLock();
-      if (supabase && cloudUser) syncCloudNow({ silent: true, syncReminders: false });
-    };
-    return;
-  }
 
   const dotsEl = $('#pin-dots');
   const submitRow = $('#pin-submit-row');
@@ -2339,10 +1638,6 @@ function lockScreen(autoBio = false) {
     render();
     scheduleLock();
     if (!data.onboarded) onboarding();
-
-    if (supabase && cloudUser && hasPendingCloudSync()) {
-      syncCloudNow({ silent: true, syncReminders: false });
-    }
   };
 
   const tryUnlock = async pinToTry => {
@@ -2426,7 +1721,7 @@ function scheduleLock() {
   const mins = Number(data?.settings?.security?.autoLock ?? 15);
   if (mins <= 0) return;
   lockTimer = setTimeout(() => {
-    if (data && (cloudUser || hasVault())) {
+    if (data && hasVault()) {
       saveCurrentScroll(true);
       isSessionUnlocked = false;
       setSessionPin('');
@@ -2500,23 +1795,6 @@ async function toggleBiometric() {
   } catch (e) {
     toast(e.name === 'NotAllowedError' ? 'Настройка Face ID отменена' : (e.message || 'Не удалось настроить Face ID'));
   } finally { isAuthenticating = false; }
-}
-
-async function requestNotifications() {
-  try {
-    const client = await ensureSupabase();
-    if (!client || !cloudUser) return toast('Облако недоступно');
-    await subscribeWebPush(client, cloudUser, VAPID_PUBLIC_KEY);
-    await syncReminderQueue(
-      client,
-      cloudUser,
-      collectAllCalendarEvents(),
-      data?.settings?.calendar?.alarmDays || [14, 7, 1]
-    );
-    toast('Web Push включён');
-  } catch (err) {
-    toast(err.message || 'Не удалось включить уведомления');
-  }
 }
 
 function installSwipeRefresh() {
@@ -2615,7 +1893,7 @@ function installSwipeRefresh() {
       navigator.vibrate?.(15);
       saveCurrentScroll(true);
       await save();
-      await flushPendingPersistence(1500);
+      await vaultWritePromise;
       location.reload();
     } else {
       resetBadge();
@@ -2630,14 +1908,8 @@ function installGlobal() {
   if (globalInstalled) return;
   globalInstalled = true;
 
-  window.addEventListener('online', () => {
-    if (data && cloudUser && isSessionUnlocked && hasPendingCloudSync()) {
-      syncCloudNow({ silent: true, syncReminders: true });
-    }
-  });
-
   window.addEventListener('hashchange', () => {
-    if (suppressHashChange || isAuthHash()) return;
+    if (suppressHashChange) return;
     const next = parseHashRoute();
     if (!next) return;
     if (data && isSessionUnlocked) {
@@ -2695,7 +1967,7 @@ function installGlobal() {
     }
   });
   document.addEventListener('visibilitychange', () => {
-    if (!data || isAuthenticating || isSigningOut) return;
+    if (!data || isAuthenticating) return;
     if (document.hidden) {
       saveCurrentScroll(true);
       save();
@@ -2708,7 +1980,6 @@ function installGlobal() {
       } else {
         touchActivity();
         scheduleLock();
-        pullCloudChanges(true);
       }
     }
   });
@@ -2718,25 +1989,12 @@ function installGlobal() {
       touchActivity();
     }
   });
-  window.addEventListener('focus', () => {
-    if (data && cloudUser && isSessionUnlocked && !document.hidden && !isAuthenticating && !isSigningOut) {
-      pullCloudChanges(true);
-    }
-  });
-  clearInterval(pollTimer);
-  pollTimer = setInterval(() => {
-    if (data && cloudUser && isSessionUnlocked && !document.hidden && !isAuthenticating && !isSigningOut) {
-      pullCloudChanges(true);
-    }
-  }, 25000);
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
     if (data?.settings.theme === 'auto') applyTheme('auto');
   });
 }
 
 applyTheme(localStorage.getItem('dt_theme') || 'auto');
-showPreloader();
-registerPushServiceWorker().catch(() => {});
 installGlobal();
 installSwipeRefresh();
 setup();
