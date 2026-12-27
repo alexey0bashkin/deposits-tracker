@@ -615,29 +615,48 @@ async function openLinkedFileDB({ fromWelcome = false } = {}) {
   try {
     const { parsed, fileName } = await fileDB.openExistingFile();
     const valid = validateBackup(parsed);
-    const nextData = normalizeStateData({ ...blankData(), ...valid.data });
-    nextData.onboarded = true;
-    nextData.settings.updatedAt = new Date().toISOString();
+    const applyLoadedFile = async () => {
+      const nextData = normalizeStateData({ ...blankData(), ...valid.data });
+      nextData.onboarded = true;
+      nextData.settings.updatedAt = new Date().toISOString();
 
-    data = nextData;
-    invalidateCalcCache();
-    isSessionUnlocked = true;
-    modalStack = [];
-    touchActivity();
+      data = nextData;
+      invalidateCalcCache();
+      isSessionUnlocked = true;
+      modalStack = [];
+      touchActivity();
 
-    if (password) {
-      await writeVaultQueued(structuredClone(data), password);
-      render();
-      scheduleLock();
-      toast(`Открыт файл: ${fileName}`);
-    } else if (fromWelcome) {
-      render();
-      changePassword();
-      toast(`Открыт файл: ${fileName}. Задайте PIN для локального сейфа`);
-    } else {
-      render();
-      toast(`Открыт файл: ${fileName}`);
+      if (password) {
+        await writeVaultQueued(structuredClone(data), password);
+        render();
+        scheduleLock();
+        toast(`Открыт файл: ${fileName}`);
+      } else if (fromWelcome) {
+        render();
+        changePassword();
+        toast(`Открыт файл: ${fileName}. Задайте PIN для локального сейфа`);
+      } else {
+        render();
+        toast(`Открыт файл: ${fileName}`);
+      }
+    };
+
+    if (fromWelcome || !data) {
+      await applyLoadedFile();
+      return;
     }
+
+    const meta = extractBackupMeta(valid, fileName);
+    const diff = computeBackupDiff(data, valid.data, 'replace');
+
+    confirmModal({
+      title: 'Открыть другой файл базы?',
+      message: `Текущие данные будут заменены содержимым файла «${fileName}».`,
+      details: renderBackupMetaCardHTML(meta) + renderBackupDiffHTML(diff),
+      confirmLabel: 'Открыть и заменить',
+      danger: true,
+      onConfirm: applyLoadedFile
+    });
   } catch (err) {
     if (err?.name === 'AbortError') return;
     toast(err?.message || 'Не удалось открыть файл базы');
