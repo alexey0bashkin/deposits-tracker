@@ -746,7 +746,6 @@ function renderLocalWelcomeScreen() {
         <div style="display:flex;flex-direction:column;gap:10px">
           <button type="button" class="primary" id="welcome-new-btn" style="width:100%;justify-content:center">Создать локальный сейф</button>
           ${fileInfo.supported ? `<button type="button" id="welcome-open-file-btn" style="width:100%;justify-content:center">Открыть файл базы (.json)</button>` : ''}
-          <button type="button" id="welcome-backup-btn" style="width:100%;justify-content:center">Загрузить из JSON-бэкапа</button>
         </div>
       </div>
     </div>
@@ -763,7 +762,6 @@ function renderLocalWelcomeScreen() {
   if ($('#welcome-open-file-btn')) {
     $('#welcome-open-file-btn').onclick = () => openLinkedFileDB({ fromWelcome: true });
   }
-  $('#welcome-backup-btn').onclick = () => enterFromBackupJSON('replace');
 }
 
 function openProfileModal() {
