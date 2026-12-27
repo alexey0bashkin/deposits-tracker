@@ -1389,12 +1389,51 @@ async function exportAll() {
   toast(`Резервная копия создана (${formatBackupDateTime(isoNow)})`);
 }
 
+function getAccountPrincipalCents(acc, allTx = []) {
+  if (!acc) return 0;
+  try {
+    const calc = calculateAccount(acc, allTx);
+    if (typeof calc?.principalBalance === 'number') return calc.principalBalance;
+  } catch {}
+  return Number(acc.initialAmount ?? acc.balance ?? 0) || 0;
+}
+
+function sumActiveByCurrency(accounts = [], transactions = []) {
+  const totals = {};
+  for (const a of accounts || []) {
+    if (a?.status && a.status !== 'active') continue;
+    const cur = a.currency || 'RUB';
+    totals[cur] = (totals[cur] || 0) + getAccountPrincipalCents(a, transactions);
+  }
+  return totals;
+}
+
+function formatTotalsMap(totals = {}) {
+  const entries = Object.entries(totals).filter(([, v]) => Number(v) !== 0);
+  if (!entries.length) return '0 ₽';
+  return entries.map(([cur, cents]) => formatMoney(cents, cur)).join(' · ');
+}
+
 function computeBackupDiff(currentData, incomingData, mode = 'replace') {
   const cur = normalizeStateData(currentData || blankData());
   const inc = normalizeStateData(incomingData || blankData());
   const isReplace = mode === 'replace';
 
-  const diffList = (curList, incList, labelFn) => {
+  const effectiveIncoming = isReplace
+    ? normalizeStateData({ ...blankData(), ...inc })
+    : normalizeStateData(mergeData(cur, inc));
+
+  const curTotals = sumActiveByCurrency(cur.accounts, cur.transactions);
+  const nextTotals = sumActiveByCurrency(effectiveIncoming.accounts, effectiveIncoming.transactions);
+
+  const allCurrencies = new Set([...Object.keys(curTotals), ...Object.keys(nextTotals)]);
+  const deltaTotals = {};
+  for (const c of allCurrencies) {
+    const diffCents = (nextTotals[c] || 0) - (curTotals[c] || 0);
+    if (diffCents !== 0) deltaTotals[c] = diffCents;
+  }
+
+  const diffEntities = (curList, incList, labelFn, extraFn = null) => {
     const curMap = new Map((curList || []).map(x => [x.id, x]));
     const incMap = new Map((incList || []).map(x => [x.id, x]));
 
@@ -1404,27 +1443,45 @@ function computeBackupDiff(currentData, incomingData, mode = 'replace') {
 
     for (const [id, incItem] of incMap.entries()) {
       if (!curMap.has(id)) {
-        added.push(labelFn(incItem));
+        added.push({ label: labelFn(incItem), extra: extraFn ? extraFn(incItem, null) : '' });
       } else {
         const curItem = curMap.get(id);
         if (JSON.stringify(curItem) !== JSON.stringify(incItem)) {
-          changed.push(labelFn(incItem));
+          changed.push({ label: labelFn(incItem), extra: extraFn ? extraFn(incItem, curItem) : '' });
         }
       }
     }
 
     for (const [id, curItem] of curMap.entries()) {
       if (!incMap.has(id)) {
-        removed.push(labelFn(curItem));
+        removed.push({ label: labelFn(curItem), extra: extraFn ? extraFn(null, curItem) : '' });
       }
     }
 
     return { added, removed, changed };
   };
 
-  const owners = diffList(cur.owners, inc.owners, x => x.name || x.id);
-  const banks = diffList(cur.banks, inc.banks, x => x.name || x.id);
-  const accounts = diffList(cur.accounts, inc.accounts, x => x.name || x.id);
+  const owners = diffEntities(cur.owners, inc.owners, x => x.name || x.id);
+  const banks = diffEntities(cur.banks, inc.banks, x => x.name || x.id);
+  const accounts = diffEntities(
+    cur.accounts,
+    inc.accounts,
+    x => x.name || x.id,
+    (incAcc, curAcc) => {
+      const curCur = curAcc?.currency || incAcc?.currency || 'RUB';
+      const incCur = incAcc?.currency || curAcc?.currency || 'RUB';
+      const incSum = incAcc ? getAccountPrincipalCents(incAcc, inc.transactions) : 0;
+      const curSum = curAcc ? getAccountPrincipalCents(curAcc, cur.transactions) : 0;
+      if (incAcc && !curAcc) return formatMoney(incSum, incCur);
+      if (!incAcc && curAcc) return formatMoney(curSum, curCur);
+      if (incSum !== curSum && incCur === curCur) {
+        const diff = incSum - curSum;
+        const sign = diff > 0 ? '+' : '−';
+        return `${formatMoney(curSum, curCur)} → ${formatMoney(incSum, incCur)} (${sign}${formatMoney(Math.abs(diff), incCur)})`;
+      }
+      return '';
+    }
+  );
 
   const curTxIds = new Set((cur.transactions || []).map(x => x.id));
   const incTxIds = new Set((inc.transactions || []).map(x => x.id));
@@ -1444,6 +1501,9 @@ function computeBackupDiff(currentData, incomingData, mode = 'replace') {
 
   return {
     isReplace,
+    curTotals,
+    nextTotals,
+    deltaTotals,
     profileChanged,
     curProfileName: curProfile.name || 'Профиль',
     incProfileName: incProfile.name || 'Профиль',
@@ -1458,16 +1518,35 @@ function computeBackupDiff(currentData, incomingData, mode = 'replace') {
 }
 
 function renderBackupDiffHTML(diff) {
+  const fmtItems = items => items
+    .slice(0, 4)
+    .map(it => it.extra ? `${it.label} (${it.extra})` : it.label)
+    .join(', ');
+
+  const deltaParts = Object.entries(diff.deltaTotals).map(([cur, cents]) => {
+    const sign = cents > 0 ? '+' : '−';
+    return `${sign}${formatMoney(Math.abs(cents), cur)}`;
+  });
+
+  const totalBlock = `
+    <div style="padding:8px 10px;border-radius:10px;background:var(--surface);border:1px solid var(--border);margin-bottom:8px">
+      <div class="small"><span class="muted">Общая сумма:</span> <b>${esc(formatTotalsMap(diff.curTotals))}</b> → <b>${esc(formatTotalsMap(diff.nextTotals))}</b></div>
+      <div class="small ${deltaParts.some(s => s.startsWith('−')) && !deltaParts.some(s => s.startsWith('+')) ? 'negative' : deltaParts.length ? 'positive' : 'muted'}" style="margin-top:2px">
+        Итого изменение: ${deltaParts.length ? esc(deltaParts.join(' · ')) : 'без изменений'}
+      </div>
+    </div>
+  `;
+
   const section = (title, d, showRemoved) => {
     const parts = [];
     if (d.added.length) {
-      parts.push(`<div class="positive">+ ${d.added.length}: ${esc(d.added.slice(0, 4).join(', '))}${d.added.length > 4 ? '…' : ''}</div>`);
-    }
-    if (d.changed.length) {
-      parts.push(`<div>~ ${d.changed.length}: ${esc(d.changed.slice(0, 4).join(', '))}${d.changed.length > 4 ? '…' : ''}</div>`);
+      parts.push(`<div class="positive">Добавилось (${d.added.length}): ${esc(fmtItems(d.added))}${d.added.length > 4 ? '…' : ''}</div>`);
     }
     if (showRemoved && d.removed.length) {
-      parts.push(`<div class="negative">− ${d.removed.length}: ${esc(d.removed.slice(0, 4).join(', '))}${d.removed.length > 4 ? '…' : ''}</div>`);
+      parts.push(`<div class="negative">Убралось (${d.removed.length}): ${esc(fmtItems(d.removed))}${d.removed.length > 4 ? '…' : ''}</div>`);
+    }
+    if (d.changed.length) {
+      parts.push(`<div>Изменилось (${d.changed.length}): ${esc(fmtItems(d.changed))}${d.changed.length > 4 ? '…' : ''}</div>`);
     }
     if (!parts.length) return '';
     return `<div style="margin-top:6px"><b class="small">${title}</b><div class="small" style="display:grid;gap:2px;margin-top:2px">${parts.join('')}</div></div>`;
@@ -1482,19 +1561,20 @@ function renderBackupDiffHTML(diff) {
     section('Счета и вклады', diff.accounts, diff.isReplace)
   ].filter(Boolean);
 
-  const txLine = [];
-  if (diff.txAdded) txLine.push(`+${diff.txAdded} операций`);
-  if (diff.isReplace && diff.txRemoved) txLine.push(`−${diff.txRemoved} операций`);
-  if (diff.histAdded) txLine.push(`+${diff.histAdded} записей истории`);
-  if (diff.isReplace && diff.histRemoved) txLine.push(`−${diff.histRemoved} записей истории`);
+  const metaLine = [];
+  if (diff.txAdded) metaLine.push(`+${diff.txAdded} операций`);
+  if (diff.isReplace && diff.txRemoved) metaLine.push(`−${diff.txRemoved} операций`);
+  if (diff.histAdded) metaLine.push(`+${diff.histAdded} записей истории`);
+  if (diff.isReplace && diff.histRemoved) metaLine.push(`−${diff.histRemoved} записей истории`);
 
-  if (txLine.length) {
-    blocks.push(`<div class="muted small" style="margin-top:6px">${esc(txLine.join(' · '))}</div>`);
+  if (metaLine.length) {
+    blocks.push(`<div class="muted small" style="margin-top:6px">${esc(metaLine.join(' · '))}</div>`);
   }
 
   return `
     <div style="padding:12px 14px;border-radius:14px;background:var(--surface2);border:1px solid var(--border);margin-top:8px;text-align:left">
-      <div style="font-weight:600;font-size:13px;margin-bottom:4px">Изменения в копии</div>
+      <div style="font-weight:600;font-size:13px;margin-bottom:6px">Изменения в копии</div>
+      ${totalBlock}
       ${blocks.length ? blocks.join('') : `<div class="muted small">Существенных отличий от текущих данных не найдено.</div>`}
     </div>
   `;
