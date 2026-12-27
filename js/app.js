@@ -26,17 +26,34 @@ const COLOR_PALETTE = [
   '#f59e0b', '#ef4444', '#ec4899', '#334155'
 ];
 
+function normalizeHexColor(val, fallback = '#2563eb') {
+  const s = String(val || '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+    return ('#' + s.slice(1).split('').map(ch => ch + ch).join('')).toLowerCase();
+  }
+  return fallback;
+}
+
 function renderColorPickerHTML(currentColor = '#2563eb', inputId = 'color-input', inputName = 'color') {
-  const safeColor = String(currentColor || '#2563eb').trim().toLowerCase();
+  const safeColor = normalizeHexColor(currentColor, '#2563eb');
   const isPreset = COLOR_PALETTE.some(c => c.toLowerCase() === safeColor);
+
   return `
-    <div class="profile-colors" data-color-picker="${esc(inputId)}" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-      ${COLOR_PALETTE.map(c => `
-        <button type="button" class="profile-color-dot ${safeColor === c.toLowerCase() ? 'active' : ''}" data-pick-color="${c}" style="background:${c}" aria-label="Цвет ${c}"></button>
-      `).join('')}
-      <label class="profile-color-dot ${!isPreset ? 'active' : ''}" title="Свой цвет" style="position:relative;overflow:hidden;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;background:${!isPreset ? esc(safeColor) : 'conic-gradient(#ef4444,#f59e0b,#10b981,#0ea5e9,#8b5cf6,#ec4899,#ef4444)'}">
-        <input type="color" data-custom-color value="${esc(safeColor)}" style="position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer;border:0;padding:0">
-      </label>
+    <div class="color-picker-box" data-color-picker="${esc(inputId)}" style="display:flex;flex-direction:column;gap:10px">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <label style="display:inline-flex;align-items:center;gap:8px;padding:6px 10px;border-radius:12px;background:var(--surface2);border:1px solid var(--border);cursor:pointer">
+          <input type="color" data-custom-color value="${esc(safeColor)}" aria-label="Выбрать любой цвет" style="width:32px;height:32px;border:0;padding:0;background:none;cursor:pointer">
+          <span class="small">Любой цвет</span>
+        </label>
+        <input type="text" data-hex-input value="${esc(safeColor)}" maxlength="7" placeholder="#2563eb" aria-label="HEX-код цвета" style="width:104px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">
+      </div>
+
+      <div class="profile-colors" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        ${COLOR_PALETTE.map(c => `
+          <button type="button" class="profile-color-dot ${isPreset && safeColor === c.toLowerCase() ? 'active' : ''}" data-pick-color="${c}" style="background:${c}" title="${c}" aria-label="Цвет ${c}"></button>
+        `).join('')}
+      </div>
     </div>
     <input type="hidden" id="${esc(inputId)}" name="${esc(inputName)}" value="${esc(safeColor)}">
   `;
@@ -50,26 +67,45 @@ function bindColorPicker(container, inputId, onChange = null) {
 
   const presetBtns = [...wrap.querySelectorAll('[data-pick-color]')];
   const customInput = wrap.querySelector('[data-custom-color]');
-  const customLabel = customInput?.closest('.profile-color-dot');
+  const hexInput = wrap.querySelector('[data-hex-input]');
 
-  const setActive = (color, isCustom = false) => {
+  const applyColor = (raw, { syncHex = true, syncPicker = true } = {}) => {
+    const color = normalizeHexColor(raw, '');
+    if (!color) return;
+
     hidden.value = color;
+    if (syncPicker && customInput) customInput.value = color;
+    if (syncHex && hexInput && document.activeElement !== hexInput) hexInput.value = color;
+
     presetBtns.forEach(b => {
-      b.classList.toggle('active', !isCustom && b.dataset.pickColor.toLowerCase() === color.toLowerCase());
+      b.classList.toggle('active', b.dataset.pickColor.toLowerCase() === color);
     });
-    if (customLabel) {
-      customLabel.classList.toggle('active', isCustom);
-      if (isCustom) customLabel.style.background = color;
-    }
+
     if (typeof onChange === 'function') onChange(color);
   };
 
   presetBtns.forEach(btn => {
-    btn.onclick = () => setActive(btn.dataset.pickColor, false);
+    btn.onclick = () => applyColor(btn.dataset.pickColor);
   });
 
   if (customInput) {
-    customInput.addEventListener('input', () => setActive(customInput.value, true));
+    const onPicker = () => applyColor(customInput.value, { syncHex: true, syncPicker: false });
+    customInput.addEventListener('input', onPicker);
+    customInput.addEventListener('change', onPicker);
+  }
+
+  if (hexInput) {
+    hexInput.addEventListener('input', () => {
+      const val = hexInput.value.trim();
+      const withHash = val.startsWith('#') ? val : `#${val}`;
+      if (/^#[0-9a-fA-F]{6}$/.test(withHash)) {
+        applyColor(withHash, { syncHex: false, syncPicker: true });
+      }
+    });
+    hexInput.addEventListener('blur', () => {
+      const normalized = normalizeHexColor(hexInput.value, hidden.value || '#2563eb');
+      applyColor(normalized);
+    });
   }
 }
 
