@@ -21,10 +21,96 @@ import {
 import { createModalController } from './ui/modals.js';
 import { hidePreloader } from './ui/preloader.js';
 
+const COLOR_PALETTE = [
+  '#2563eb', '#0ea5e9', '#10b981', '#8b5cf6',
+  '#f59e0b', '#ef4444', '#ec4899', '#334155'
+];
+
+function renderColorPickerHTML(currentColor = '#2563eb', inputId = 'color-input', inputName = 'color') {
+  const safeColor = String(currentColor || '#2563eb').trim().toLowerCase();
+  const isPreset = COLOR_PALETTE.some(c => c.toLowerCase() === safeColor);
+  return `
+    <div class="profile-colors" data-color-picker="${esc(inputId)}" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      ${COLOR_PALETTE.map(c => `
+        <button type="button" class="profile-color-dot ${safeColor === c.toLowerCase() ? 'active' : ''}" data-pick-color="${c}" style="background:${c}" aria-label="Цвет ${c}"></button>
+      `).join('')}
+      <label class="profile-color-dot ${!isPreset ? 'active' : ''}" title="Свой цвет" style="position:relative;overflow:hidden;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;background:${!isPreset ? esc(safeColor) : 'conic-gradient(#ef4444,#f59e0b,#10b981,#0ea5e9,#8b5cf6,#ec4899,#ef4444)'}">
+        <input type="color" data-custom-color value="${esc(safeColor)}" style="position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer;border:0;padding:0">
+      </label>
+    </div>
+    <input type="hidden" id="${esc(inputId)}" name="${esc(inputName)}" value="${esc(safeColor)}">
+  `;
+}
+
+function bindColorPicker(container, inputId, onChange = null) {
+  if (!container) return;
+  const wrap = container.querySelector(`[data-color-picker="${inputId}"]`);
+  const hidden = container.querySelector(`#${inputId}`);
+  if (!wrap || !hidden) return;
+
+  const presetBtns = [...wrap.querySelectorAll('[data-pick-color]')];
+  const customInput = wrap.querySelector('[data-custom-color]');
+  const customLabel = customInput?.closest('.profile-color-dot');
+
+  const setActive = (color, isCustom = false) => {
+    hidden.value = color;
+    presetBtns.forEach(b => {
+      b.classList.toggle('active', !isCustom && b.dataset.pickColor.toLowerCase() === color.toLowerCase());
+    });
+    if (customLabel) {
+      customLabel.classList.toggle('active', isCustom);
+      if (isCustom) customLabel.style.background = color;
+    }
+    if (typeof onChange === 'function') onChange(color);
+  };
+
+  presetBtns.forEach(btn => {
+    btn.onclick = () => setActive(btn.dataset.pickColor, false);
+  });
+
+  if (customInput) {
+    customInput.addEventListener('input', () => setActive(customInput.value, true));
+  }
+}
+
+async function saveBlobWithPicker(blob, fileName, { description = 'Файл', accept = {}, fallback = null } = {}) {
+  if (typeof window.showSaveFilePicker === 'function') {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: fileName,
+        types: [{ description, accept }]
+      });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return true;
+    } catch (err) {
+      if (err?.name === 'AbortError') return false;
+      console.warn('[saveBlobWithPicker] fallback:', err);
+    }
+  }
+  if (typeof fallback === 'function') {
+    fallback();
+    return true;
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+    a.remove();
+  }, 1500);
+  return true;
+}
+
 async function safeExportPDFReport(currentData) {
   try {
     const { exportPDFReport } = await import('./core/report.js');
-    return await exportPDFReport(currentData);
+    return await exportPDFReport(currentData, { saveFile: saveBlobWithPicker });
   } catch (err) {
     console.warn('[app.js] PDF-модуль недоступен:', err);
     toast(err?.message || 'PDF-экспорт временно недоступен');
@@ -545,7 +631,6 @@ function renderLocalWelcomeScreen() {
 
 function openProfileModal() {
   const profile = getProfileInfo();
-  const palette = ['#2563eb', '#0ea5e9', '#10b981', '#8b5cf6', '#f59e0b', '#ef4444', '#ec4899', '#334155'];
   const lastBackup = data?.settings?.lastBackupAt;
 
   openModal(
@@ -566,12 +651,7 @@ function openProfileModal() {
 
         <div class="wide">
           <label style="margin-bottom:6px;display:block">Цвет аватара</label>
-          <div class="profile-colors" id="profile-colors">
-            ${palette.map(c => `
-              <button type="button" class="profile-color-dot ${profile.color.toLowerCase() === c.toLowerCase() ? 'active' : ''}" data-profile-color="${c}" style="background:${c}" aria-label="Цвет ${c}"></button>
-            `).join('')}
-          </div>
-          <input type="hidden" id="profile-color-input" name="color" value="${esc(profile.color)}">
+          ${renderColorPickerHTML(profile.color, 'profile-color-input', 'color')}
         </div>
 
         <div class="wide" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border)">
@@ -591,29 +671,20 @@ function openProfileModal() {
   );
 
   const nameInput = $('#profile-name-input');
-  const colorInput = $('#profile-color-input');
   const previewAvatar = $('#profile-preview-avatar');
   const previewName = $('#profile-preview-name');
 
-  const syncPreview = () => {
+  const syncPreview = (nextColor = null) => {
     const val = nameInput.value.trim();
     previewAvatar.textContent = (Array.from(val || 'П')[0] || 'П').toUpperCase();
     previewName.textContent = val || 'Профиль';
-    previewAvatar.style.background = colorInput.value || '#2563eb';
+    previewAvatar.style.background = nextColor || $('#profile-color-input')?.value || '#2563eb';
   };
 
-  nameInput.addEventListener('input', syncPreview);
+  nameInput.addEventListener('input', () => syncPreview());
+  bindColorPicker($('#modal-form'), 'profile-color-input', c => syncPreview(c));
+
   $('#profile-pdf-btn').onclick = () => safeExportPDFReport(data);
-
-  $$('[data-profile-color]').forEach(btn => {
-    btn.onclick = () => {
-      $$('[data-profile-color]').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      colorInput.value = btn.dataset.profileColor;
-      syncPreview();
-    };
-  });
-
   $('#profile-export-btn').onclick = () => exportAll();
   $('#profile-import-btn').onclick = () => {
     openModal(
@@ -857,7 +928,7 @@ function getContext() {
     save, log, persist, render, bankName, ownerName, activeTaxLimit,
     accountCalc, activeAccounts, generateAccountMeta, collectAllCalendarEvents,
     eventRecords, markCalendarOutdated, openModal, closeModal, openProfileModal,
-    exportAll, importFile
+    exportAll, importFile, renderColorPickerHTML, bindColorPicker
   };
 }
 
@@ -866,7 +937,8 @@ const modals = createModalController({
   get hideBalances() { return hideBalances; },
   save, persist, log, render, bankName, ownerName,
   accountCalc, generateAccountMeta, markCalendarOutdated,
-  openModal, closeModal, replaceTopModal
+  openModal, closeModal, replaceTopModal,
+  renderColorPickerHTML, bindColorPicker
 });
 
 const HEADER_META = {
@@ -1293,7 +1365,16 @@ async function exportAll() {
     .toLowerCase().replace(/ё/g, 'е').replace(/[^a-z0-9а-я]+/gi, '-')
     .replace(/^-+|-+$/g, '').slice(0, 40) || 'profile';
 
-  downloadJSON(makeBackup(data), `capital-${profileSlug}-${datePart}_${timePart}.json`);
+  const fileName = `capital-${profileSlug}-${datePart}_${timePart}.json`;
+  const backupObj = makeBackup(data);
+  const blob = new Blob([JSON.stringify(backupObj, null, 2)], { type: 'application/json;charset=utf-8' });
+  const saved = await saveBlobWithPicker(blob, fileName, {
+    description: 'JSON-бэкап',
+    accept: { 'application/json': ['.json'] },
+    fallback: () => downloadJSON(backupObj, fileName)
+  });
+  if (!saved) return;
+
   data.settings.lastBackupAt = now.toISOString();
   data.settings.backupLog ??= [];
   data.settings.backupLog.unshift({
@@ -1357,7 +1438,17 @@ async function calendarExport(accountId, type, updateId = null, cancel = false) 
     description: details ? `Владелец: ${ownerName(a?.ownerId)} · Сумма: ${formatMoney(accountCalc(a).principalBalance, a.currency)}; ставка: ${a.rate}% · Напоминание: ${alarmTime} МСК` : '',
     alarmDays, alarmTime, sequence: seq, cancelled: cancel
   });
-  downloadICS(content, `${type}-${date}.ics`);
+  const fileName = `${type}-${date}.ics`;
+  const saved = await saveBlobWithPicker(
+    new Blob([content], { type: 'text/calendar;charset=utf-8' }),
+    fileName,
+    {
+      description: 'Файл календаря (ICS)',
+      accept: { 'text/calendar': ['.ics'] },
+      fallback: () => downloadICS(content, fileName)
+    }
+  );
+  if (!saved) return;
   if (old) {
     Object.assign(old, { sequence: seq, status: cancel ? 'deleted' : 'active', date, icsContent: content, exportedAt: new Date().toISOString() });
   } else {
@@ -1367,7 +1458,7 @@ async function calendarExport(accountId, type, updateId = null, cancel = false) 
   toast(cancel ? 'Файл отмены создан' : `Файл .ics создан (напоминания в ${alarmTime} МСК)`);
 }
 
-function exportICSAll() {
+async function exportICSAll() {
   const items = collectAllCalendarEvents();
   if (!items.length) return toast('Нет событий с указанными датами');
   const alarmDays = data.settings.calendar?.alarmDays || [14, 7, 1];
@@ -1382,11 +1473,21 @@ function exportICSAll() {
     combined += content.split('\r\n').slice(5, -2).join('\r\n') + '\r\n';
   }
   combined += 'END:VCALENDAR\r\n';
-  downloadICS(combined, `capital-calendar-${today()}.ics`);
+  const fileName = `capital-calendar-${today()}.ics`;
+  const saved = await saveBlobWithPicker(
+    new Blob([combined], { type: 'text/calendar;charset=utf-8' }),
+    fileName,
+    {
+      description: 'Файл календаря (ICS)',
+      accept: { 'text/calendar': ['.ics'] },
+      fallback: () => downloadICS(combined, fileName)
+    }
+  );
+  if (!saved) return;
   toast(`Экспортировано событий: ${items.length} (время ${alarmTime} МСК)`);
 }
 
-function exportCSV() {
+async function exportCSV() {
   const rows = [['Название', 'Владелец', 'Банк', 'Тип', 'Сумма вклада', 'Валюта', 'Ставка', 'Дата открытия', 'Дата окончания', 'Прибыль к сроку', 'Статус']];
   for (const a of data.accounts) {
     const c = accountCalc(a);
@@ -1394,12 +1495,11 @@ function exportCSV() {
   }
   const csv = '\ufeff' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `capital-${today()}.csv`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const fileName = `capital-${today()}.csv`;
+  await saveBlobWithPicker(blob, fileName, {
+    description: 'CSV-таблица',
+    accept: { 'text/csv': ['.csv'] }
+  });
 }
 
 async function action(act, id, el = null) {
