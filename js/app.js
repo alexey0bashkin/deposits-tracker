@@ -2040,7 +2040,8 @@ async function setup() {
     const savedPin = getSessionPin();
     if (savedPin) {
       try {
-        const decrypted = await decryptData(readVault(), savedPin);
+        const vaultRaw = await readVault();
+        const decrypted = await decryptData(vaultRaw, savedPin);
         data = normalizeStateData(decrypted);
         password = savedPin;
         isSessionUnlocked = true;
@@ -2049,7 +2050,8 @@ async function setup() {
         render();
         scheduleLock();
         return;
-      } catch {
+      } catch (err) {
+        console.warn('[setup] session restore failed:', err);
         setSessionPin('');
       }
     }
@@ -2374,6 +2376,7 @@ function installSwipeRefresh() {
       textEl.textContent = 'Обновление...';
       iconEl.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], { duration: 650, iterations: Infinity });
       navigator.vibrate?.(15);
+      touchActivity();
       saveCurrentScroll(true);
       await save();
       await vaultWritePromise;
