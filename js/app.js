@@ -7,6 +7,7 @@ import {
 } from './core/calculations.js';
 import { makeBackup, validateBackup, mergeData, downloadJSON } from './core/backup.js';
 import { makeICS, downloadICS } from './core/calendar.js';
+import { LinkedFileDB } from './core/file-db.js';
 import {
   $, $$, uid, today, esc, toast, TYPE_NAMES, normalizePin, blankData
 } from './core/utils.js';
@@ -20,6 +21,8 @@ import {
 } from './ui/views.js';
 import { createModalController } from './ui/modals.js';
 import { hidePreloader } from './ui/preloader.js';
+
+const fileDB = new LinkedFileDB();
 
 const COLOR_PALETTE = [
   '#2563eb', '#0ea5e9', '#10b981', '#8b5cf6',
@@ -562,7 +565,21 @@ function save() {
   }
   invalidateCalcCache();
 
-  if (password) return writeVaultQueued(structuredClone(data), password);
+  const snapshot = structuredClone(data);
+  if (fileDB.handle) {
+    fileDB.scheduleWrite(makeBackup(snapshot), 800, err => {
+      if (err && fileDB.status === 'needs-permission') {
+        toast('Нажмите «Разрешить запись», чтобы обновить файл на диске');
+      } else if (err) {
+        toast(err.message || 'Ошибка записи в файл на диске');
+      }
+      if (page === 'dashboard' || page === 'settings') {
+        render({ preserveScroll: true });
+      }
+    });
+  }
+
+  if (password) return writeVaultQueued(snapshot, password);
   return Promise.resolve();
 }
 
@@ -592,6 +609,66 @@ function getProfileInfo() {
   const firstChar = Array.from(rawName || 'П')[0]?.toUpperCase() || 'П';
   const color = data?.settings?.profile?.color || '#2563eb';
   return { rawName, displayName, initial: firstChar, color };
+}
+
+async function openLinkedFileDB({ fromWelcome = false } = {}) {
+  try {
+    const { parsed, fileName } = await fileDB.openExistingFile();
+    const valid = validateBackup(parsed);
+    const nextData = normalizeStateData({ ...blankData(), ...valid.data });
+    nextData.onboarded = true;
+    nextData.settings.updatedAt = new Date().toISOString();
+
+    data = nextData;
+    invalidateCalcCache();
+    isSessionUnlocked = true;
+    modalStack = [];
+    touchActivity();
+
+    if (password) {
+      await writeVaultQueued(structuredClone(data), password);
+      render();
+      scheduleLock();
+      toast(`Открыт файл: ${fileName}`);
+    } else if (fromWelcome) {
+      render();
+      changePassword();
+      toast(`Открыт файл: ${fileName}. Задайте PIN для локального сейфа`);
+    } else {
+      render();
+      toast(`Открыт файл: ${fileName}`);
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError') return;
+    toast(err?.message || 'Не удалось открыть файл базы');
+  }
+}
+
+async function createLinkedFileDB() {
+  try {
+    const fileName = await fileDB.createAndLinkFile(makeBackup(data), 'capital-db.json');
+    render({ preserveScroll: true });
+    toast(`Файл привязан: ${fileName}`);
+  } catch (err) {
+    if (err?.name === 'AbortError') return;
+    toast(err?.message || 'Не удалось создать файл базы');
+  }
+}
+
+async function syncLinkedFileNow() {
+  try {
+    await fileDB.writeNow(makeBackup(data), { interactive: true });
+    render({ preserveScroll: true });
+    toast(`Сохранено в файл: ${fileDB.fileName}`);
+  } catch (err) {
+    toast(err?.message || 'Не удалось записать в файл');
+  }
+}
+
+async function unlinkLinkedFileDB() {
+  await fileDB.unlinkFile();
+  render({ preserveScroll: true });
+  toast('Файл отвязан');
 }
 
 function enterFromBackupJSON(mode = 'replace') {
@@ -637,6 +714,7 @@ function renderLocalWelcomeScreen() {
   hidePreloader();
   detachLockKeys();
   const app = $('#app');
+  const fileInfo = fileDB.getInfo();
 
   app.innerHTML = `
     <div class="lock-screen" style="display:flex;align-items:center;justify-content:center;min-height:100dvh;width:100%;padding:24px;box-sizing:border-box;">
@@ -644,10 +722,11 @@ function renderLocalWelcomeScreen() {
         <div class="brandmark" style="margin:0 auto 12px">${appLogoSVG}</div>
         <h1 style="margin:0 0 8px">Капитал</h1>
         <p class="muted" style="margin:0 0 18px;font-size:14px;line-height:1.5">
-          Локальный режим: все данные хранятся только на этом устройстве в localStorage.
+          Локальный режим: все данные хранятся на этом устройстве${fileInfo.supported ? ' или напрямую в одном JSON-файле на диске' : ''}.
         </p>
         <div style="display:flex;flex-direction:column;gap:10px">
           <button type="button" class="primary" id="welcome-new-btn" style="width:100%;justify-content:center">Создать локальный сейф</button>
+          ${fileInfo.supported ? `<button type="button" id="welcome-open-file-btn" style="width:100%;justify-content:center">Открыть файл базы (.json)</button>` : ''}
           <button type="button" id="welcome-backup-btn" style="width:100%;justify-content:center">Загрузить из JSON-бэкапа</button>
         </div>
       </div>
@@ -662,12 +741,16 @@ function renderLocalWelcomeScreen() {
     render();
     changePassword();
   };
+  if ($('#welcome-open-file-btn')) {
+    $('#welcome-open-file-btn').onclick = () => openLinkedFileDB({ fromWelcome: true });
+  }
   $('#welcome-backup-btn').onclick = () => enterFromBackupJSON('replace');
 }
 
 function openProfileModal() {
   const profile = getProfileInfo();
   const lastBackup = data?.settings?.lastBackupAt;
+  const fileInfo = fileDB.getInfo();
 
   openModal(
     'Профиль',
@@ -676,7 +759,7 @@ function openProfileModal() {
         <div class="profile-avatar-lg" id="profile-preview-avatar" style="background:${esc(profile.color)}">${esc(profile.initial)}</div>
         <div class="profile-preview-text">
           <strong id="profile-preview-name">${esc(profile.displayName)}</strong>
-          <small class="muted">Локальное хранилище (localStorage)</small>
+          <small class="muted">${fileInfo.linked ? `Файл: ${esc(fileInfo.fileName)}` : 'Локальное хранилище (localStorage)'}</small>
         </div>
       </div>
 
@@ -956,6 +1039,7 @@ function getContext() {
   return {
     data,
     profile: getProfileInfo(),
+    fileDbInfo: fileDB.getInfo(),
     hideBalances, viewMode, filterType, filterOwner, searchTerm, sortBy,
     bankSearchTerm, bankSortBy, peopleSearchTerm, peopleFilterStatus, peopleSortBy,
     historySearchTerm, historyFilterType, historySortBy, historyLimit,
@@ -999,6 +1083,57 @@ const VIEWS = {
   settings: settingsView
 };
 
+function renderFileDbBarHTML() {
+  const info = fileDB.getInfo();
+  if (!info.supported) {
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;border-radius:14px;background:var(--surface2);border:1px solid var(--border)">
+        <div class="small">
+          <b>Локальная копия</b>
+          ${data?.settings?.lastBackupAt
+            ? `<div class="muted">Последний бэкап: ${esc(formatBackupDateTime(data.settings.lastBackupAt))}</div>`
+            : `<div class="muted">ⓘ Вы ещё не создавали резервную копию.</div>`}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="primary" data-action="export">Сохранить JSON-копию</button>
+          <button type="button" data-action="import-replace">Загрузить JSON</button>
+        </div>
+      </div>
+    `;
+  }
+
+  let statusText = 'Файл на диске не привязан';
+  if (info.linked) {
+    if (info.status === 'saving') statusText = `Сохранение в ${info.fileName}…`;
+    else if (info.status === 'saved') statusText = `Сохранено в ${info.fileName}${info.lastSavedAt ? ` · ${formatBackupDateTime(info.lastSavedAt)}` : ''}`;
+    else if (info.status === 'needs-permission') statusText = `Нужно разрешение на запись в ${info.fileName}`;
+    else if (info.status === 'error') statusText = `Ошибка записи в ${info.fileName}: ${info.lastError || 'проверьте доступ'}`;
+    else statusText = `Привязан файл: ${info.fileName}`;
+  }
+
+  return `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;border-radius:14px;background:var(--surface2);border:1px solid var(--border)">
+      <div class="small">
+        <b>${info.linked ? 'Файл базы данных' : 'Локальная копия'}</b>
+        <div class="muted">${esc(statusText)}</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        ${info.linked ? `
+          ${info.status === 'needs-permission' || info.status === 'error'
+            ? `<button type="button" class="primary" data-action="file-sync">Разрешить и сохранить</button>`
+            : `<button type="button" data-action="file-sync">Сохранить в файл</button>`}
+          <button type="button" data-action="file-open">Другой файл</button>
+          <button type="button" data-action="file-unlink">Отвязать</button>
+        ` : `
+          <button type="button" class="primary" data-action="file-open">Открыть файл</button>
+          <button type="button" data-action="file-link">Создать файл</button>
+          <button type="button" data-action="export">JSON-копия</button>
+        `}
+      </div>
+    </div>
+  `;
+}
+
 function render({ preserveScroll = false } = {}) {
   if (!data) return;
   hidePreloader();
@@ -1041,20 +1176,7 @@ function render({ preserveScroll = false } = {}) {
     `)
     .join('');
 
-  const homeBackupBarHTML = page === 'dashboard' ? `
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;border-radius:14px;background:var(--surface2);border:1px solid var(--border)">
-      <div class="small">
-        <b>Локальная копия</b>
-        ${data?.settings?.lastBackupAt
-          ? `<div class="muted">Последний бэкап: ${esc(formatBackupDateTime(data.settings.lastBackupAt))}</div>`
-          : `<div class="muted">ⓘ Вы ещё не создавали резервную копию.</div>`}
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button type="button" class="primary" data-action="export">Сохранить JSON-копию</button>
-        <button type="button" data-action="import-replace">Загрузить JSON</button>
-      </div>
-    </div>
-  ` : '';
+  const homeBackupBarHTML = page === 'dashboard' ? renderFileDbBarHTML() : '';
 
   const viewHTML = (VIEWS[page] || dashboardView)(ctx);
 
@@ -1742,6 +1864,10 @@ async function exportCSV() {
 
 async function action(act, id, el = null) {
   switch (act) {
+    case 'file-open': await openLinkedFileDB({ fromWelcome: false }); break;
+    case 'file-link': await createLinkedFileDB(); break;
+    case 'file-sync': await syncLinkedFileNow(); break;
+    case 'file-unlink': await unlinkLinkedFileDB(); break;
     case 'open-profile': openProfileModal(); break;
     case 'add-person': modals.openPersonForm(); break;
     case 'add-account': modals.openAccountForm(null, '', el?.dataset?.presetOwner || ''); break;
@@ -1886,6 +2012,7 @@ function detachLockKeys() {
 
 async function setup() {
   detachLockKeys();
+  await fileDB.restoreSavedHandle();
 
   if (!hasVault()) {
     renderLocalWelcomeScreen();
@@ -1965,8 +2092,9 @@ function lockScreen(autoBio = false) {
     submitRow.style.display = (entered.length >= 4 && entered.length !== savedLen) ? 'flex' : 'none';
   };
 
-  const finishUnlock = (unlockedData, unlockedPin) => {
+  const finishUnlock = async (unlockedData, unlockedPin) => {
     detachLockKeys();
+    await fileDB.restoreSavedHandle();
     data = normalizeStateData(savedData || unlockedData);
     invalidateCalcCache();
     password = unlockedPin;
@@ -1984,7 +2112,7 @@ function lockScreen(autoBio = false) {
     try {
       const decrypted = await decryptData(readVault(), pinToTry);
       localStorage.setItem('dt_pin_len', String(pinToTry.length));
-      finishUnlock(decrypted, pinToTry);
+      await finishUnlock(decrypted, pinToTry);
     } catch {
       busy = false;
       setSessionPin('');
@@ -1999,7 +2127,7 @@ function lockScreen(autoBio = false) {
     isAuthenticating = true;
     try {
       const res = await unlockWithBiometrics();
-      finishUnlock(res.data, res.password);
+      await finishUnlock(res.data, res.password);
     } catch (err) {
       if (err.name !== 'NotAllowedError') toast(err.message || 'Не удалось войти по Face ID');
     } finally {
