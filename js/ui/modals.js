@@ -84,11 +84,10 @@ export function createModalController(ctx) {
   }
 
   function openPersonForm(id, onSaved = null) {
-    const { data, closeModal } = ctx;
+    const { data, closeModal, renderColorPickerHTML, bindColorPicker } = ctx;
     const owners = ensureOwners(data);
     const p = owners.find(x => x.id === id) || {};
-    const palette = ['#2563eb', '#0ea5e9', '#10b981', '#8b5cf6', '#f59e0b', '#ef4444', '#ec4899', '#334155'];
-    const currentColor = p.color || palette[(owners.length) % palette.length];
+    const currentColor = p.color || '#2563eb';
 
     ctx.openModal(
       id ? 'Редактировать человека' : 'Добавить человека',
@@ -99,12 +98,7 @@ export function createModalController(ctx) {
           </label>
           <div class="wide">
             <label style="margin-bottom:6px;display:block">Цвет аватара</label>
-            <div class="profile-colors" id="person-colors">
-              ${palette.map(c => `
-                <button type="button" class="profile-color-dot ${currentColor.toLowerCase() === c.toLowerCase() ? 'active' : ''}" data-person-color="${c}" style="background:${c}" aria-label="Цвет ${c}"></button>
-              `).join('')}
-            </div>
-            <input type="hidden" name="color" id="person-color-input" value="${esc(currentColor)}">
+            ${renderColorPickerHTML(currentColor, 'person-color-input', 'color')}
           </div>
           <label class="wide">Комментарий (необязательно)
             <textarea name="comment" placeholder="Например, семейный резерв">${esc(p.comment || '')}</textarea>
@@ -113,13 +107,7 @@ export function createModalController(ctx) {
       `
     );
 
-    $$('[data-person-color]').forEach(btn => {
-      btn.onclick = () => {
-        $$('[data-person-color]').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        $('#person-color-input').value = btn.dataset.personColor;
-      };
-    });
+    bindColorPicker($('#modal-form'), 'person-color-input');
 
     $('#modal-form').onsubmit = async e => {
       e.preventDefault();
@@ -213,17 +201,22 @@ export function createModalController(ctx) {
   }
 
   function openBankForm(id) {
-    const { data, closeModal } = ctx;
+    const { data, closeModal, renderColorPickerHTML, bindColorPicker } = ctx;
     const b = data.banks.find(x => x.id === id) || {};
     ctx.openModal(
       id ? 'Редактировать банк' : 'Новый банк',
       `<div class="form-grid">
         <label class="wide">Название банка<input name="name" required maxlength="80" value="${esc(b.name || '')}"></label>
-        <label>Цвет<input name="color" type="color" value="${esc(b.color || '#2563eb')}"></label>
-        <label>Ссылка на банк<input name="url" type="text" inputmode="url" placeholder="https://bank.ru" value="${esc(b.url || '')}"></label>
+        <div class="wide">
+          <label style="margin-bottom:6px;display:block">Цвет</label>
+          ${renderColorPickerHTML(b.color || '#2563eb', 'bank-color-input', 'color')}
+        </div>
+        <label class="wide">Ссылка на банк<input name="url" type="text" inputmode="url" placeholder="https://bank.ru" value="${esc(b.url || '')}"></label>
         <label class="wide">Комментарий<textarea name="comment">${esc(b.comment || '')}</textarea></label>
       </div>`
     );
+
+    bindColorPicker($('#modal-form'), 'bank-color-input');
 
     $('#modal-form').onsubmit = async e => {
       e.preventDefault();
@@ -235,7 +228,7 @@ export function createModalController(ctx) {
 
       const payload = {
         name: String(f.get('name') || '').trim(),
-        color: f.get('color'),
+        color: String(f.get('color') || '#2563eb'),
         url,
         comment: f.get('comment'),
         updatedAt: now
