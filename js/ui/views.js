@@ -712,6 +712,7 @@ export function dashboardView(ctx) {
           PDF-отчёт
         </button>
       </div>
+    </div>
 
     ${(!last || days > 7) ? `
       <div class="notice">
