@@ -1389,6 +1389,117 @@ async function exportAll() {
   toast(`Резервная копия создана (${formatBackupDateTime(isoNow)})`);
 }
 
+function computeBackupDiff(currentData, incomingData, mode = 'replace') {
+  const cur = normalizeStateData(currentData || blankData());
+  const inc = normalizeStateData(incomingData || blankData());
+  const isReplace = mode === 'replace';
+
+  const diffList = (curList, incList, labelFn) => {
+    const curMap = new Map((curList || []).map(x => [x.id, x]));
+    const incMap = new Map((incList || []).map(x => [x.id, x]));
+
+    const added = [];
+    const removed = [];
+    const changed = [];
+
+    for (const [id, incItem] of incMap.entries()) {
+      if (!curMap.has(id)) {
+        added.push(labelFn(incItem));
+      } else {
+        const curItem = curMap.get(id);
+        if (JSON.stringify(curItem) !== JSON.stringify(incItem)) {
+          changed.push(labelFn(incItem));
+        }
+      }
+    }
+
+    for (const [id, curItem] of curMap.entries()) {
+      if (!incMap.has(id)) {
+        removed.push(labelFn(curItem));
+      }
+    }
+
+    return { added, removed, changed };
+  };
+
+  const owners = diffList(cur.owners, inc.owners, x => x.name || x.id);
+  const banks = diffList(cur.banks, inc.banks, x => x.name || x.id);
+  const accounts = diffList(cur.accounts, inc.accounts, x => x.name || x.id);
+
+  const curTxIds = new Set((cur.transactions || []).map(x => x.id));
+  const incTxIds = new Set((inc.transactions || []).map(x => x.id));
+  const txAdded = [...incTxIds].filter(id => !curTxIds.has(id)).length;
+  const txRemoved = [...curTxIds].filter(id => !incTxIds.has(id)).length;
+
+  const curHistIds = new Set((cur.history || []).map(x => x.id));
+  const incHistIds = new Set((inc.history || []).map(x => x.id));
+  const histAdded = [...incHistIds].filter(id => !curHistIds.has(id)).length;
+  const histRemoved = [...curHistIds].filter(id => !incHistIds.has(id)).length;
+
+  const curProfile = cur.settings?.profile || {};
+  const incProfile = inc.settings?.profile || {};
+  const profileChanged =
+    (curProfile.name || '') !== (incProfile.name || '') ||
+    (curProfile.color || '') !== (incProfile.color || '');
+
+  return {
+    isReplace,
+    profileChanged,
+    curProfileName: curProfile.name || 'Профиль',
+    incProfileName: incProfile.name || 'Профиль',
+    owners,
+    banks,
+    accounts,
+    txAdded,
+    txRemoved,
+    histAdded,
+    histRemoved
+  };
+}
+
+function renderBackupDiffHTML(diff) {
+  const section = (title, d, showRemoved) => {
+    const parts = [];
+    if (d.added.length) {
+      parts.push(`<div class="positive">+ ${d.added.length}: ${esc(d.added.slice(0, 4).join(', '))}${d.added.length > 4 ? '…' : ''}</div>`);
+    }
+    if (d.changed.length) {
+      parts.push(`<div>~ ${d.changed.length}: ${esc(d.changed.slice(0, 4).join(', '))}${d.changed.length > 4 ? '…' : ''}</div>`);
+    }
+    if (showRemoved && d.removed.length) {
+      parts.push(`<div class="negative">− ${d.removed.length}: ${esc(d.removed.slice(0, 4).join(', '))}${d.removed.length > 4 ? '…' : ''}</div>`);
+    }
+    if (!parts.length) return '';
+    return `<div style="margin-top:6px"><b class="small">${title}</b><div class="small" style="display:grid;gap:2px;margin-top:2px">${parts.join('')}</div></div>`;
+  };
+
+  const blocks = [
+    diff.profileChanged
+      ? `<div class="small"><b>Профиль:</b> ${esc(diff.curProfileName)} → <b>${esc(diff.incProfileName)}</b></div>`
+      : '',
+    section('Люди', diff.owners, diff.isReplace),
+    section('Банки', diff.banks, diff.isReplace),
+    section('Счета и вклады', diff.accounts, diff.isReplace)
+  ].filter(Boolean);
+
+  const txLine = [];
+  if (diff.txAdded) txLine.push(`+${diff.txAdded} операций`);
+  if (diff.isReplace && diff.txRemoved) txLine.push(`−${diff.txRemoved} операций`);
+  if (diff.histAdded) txLine.push(`+${diff.histAdded} записей истории`);
+  if (diff.isReplace && diff.histRemoved) txLine.push(`−${diff.histRemoved} записей истории`);
+
+  if (txLine.length) {
+    blocks.push(`<div class="muted small" style="margin-top:6px">${esc(txLine.join(' · '))}</div>`);
+  }
+
+  return `
+    <div style="padding:12px 14px;border-radius:14px;background:var(--surface2);border:1px solid var(--border);margin-top:8px;text-align:left">
+      <div style="font-weight:600;font-size:13px;margin-bottom:4px">Изменения в копии</div>
+      ${blocks.length ? blocks.join('') : `<div class="muted small">Существенных отличий от текущих данных не найдено.</div>`}
+    </div>
+  `;
+}
+
 function importFile(mode) {
   const input = document.createElement('input');
   input.type = 'file';
@@ -1400,19 +1511,27 @@ function importFile(mode) {
       const parsed = validateBackup(JSON.parse(await file.text()));
       const isReplace = mode === 'replace';
       const meta = extractBackupMeta(parsed, file.name);
+      const baseData = data || blankData();
+      const diff = computeBackupDiff(baseData, parsed.data, mode);
+
       confirmModal({
         title: isReplace ? 'Заменить данные из JSON?' : 'Объединить данные из JSON?',
         message: isReplace
           ? 'Локальная копия в localStorage будет заменена данными из JSON-файла.'
           : 'Записи из JSON-файла будут объединены с локальной копией.',
-        details: renderBackupMetaCardHTML(meta),
+        details: renderBackupMetaCardHTML(meta) + renderBackupDiffHTML(diff),
         confirmLabel: isReplace ? 'Заменить' : 'Объединить',
         danger: isReplace,
         onConfirm: async () => {
-          data = normalizeStateData(isReplace ? { ...blankData(), ...parsed.data } : mergeData(data, parsed.data));
+          data = normalizeStateData(isReplace ? { ...blankData(), ...parsed.data } : mergeData(baseData, parsed.data));
           invalidateCalcCache();
           await persist();
-          toast('JSON-импорт завершён');
+          const summary = [
+            diff.accounts.added.length ? `+${diff.accounts.added.length} счетов` : '',
+            diff.accounts.changed.length ? `~${diff.accounts.changed.length} счетов` : '',
+            diff.txAdded ? `+${diff.txAdded} опер.` : ''
+          ].filter(Boolean).join(', ');
+          toast(summary ? `Импорт завершён (${summary})` : 'JSON-импорт завершён');
         }
       });
     } catch (e) {
