@@ -1373,17 +1373,20 @@ async function exportAll() {
     accept: { 'application/json': ['.json'] },
     fallback: () => downloadJSON(backupObj, fileName)
   });
-  if (!saved) return;
+  if (!saved) return toast('Сохранение копии отменено');
 
-  data.settings.lastBackupAt = now.toISOString();
+  const isoNow = now.toISOString();
+  data.settings.lastBackupAt = isoNow;
   data.settings.backupLog ??= [];
   data.settings.backupLog.unshift({
-    date: now.toISOString(),
+    date: isoNow,
     device: navigator.userAgent.slice(0, 80),
     recordCount: (data.owners || []).length + data.banks.length + data.accounts.length + data.transactions.length + data.history.length
   });
   await save();
-  toast('JSON-бэкап сохранён');
+  await vaultWritePromise;
+  render({ preserveScroll: true });
+  toast(`Резервная копия создана (${formatBackupDateTime(isoNow)})`);
 }
 
 function importFile(mode) {
